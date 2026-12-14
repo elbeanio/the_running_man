@@ -150,7 +150,12 @@ func (w *Watcher) Attach(c Container) error {
 		// soon as its read is cancelled.
 		_ = prev.stream.Stop()
 		_ = prev.stream.Wait()
-		if last, lines := prev.stream.Delivered(); !last.Before(from) {
+		// Compared to the second, because podman 5.7 stamps a line to the
+		// second: a line of the new run can carry a time before the run's
+		// start. A last line from the old run that passes this, written in
+		// the second the new run started, is as good a place to resume: the
+		// replay is of everything after what was delivered, either way.
+		if last, lines := prev.stream.Delivered(); !last.Before(from.Truncate(time.Second)) {
 			from, delivered = last, lines
 		}
 		if floor := time.Now().Add(-w.history); from.Before(floor) {

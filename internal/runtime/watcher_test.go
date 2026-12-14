@@ -177,6 +177,31 @@ func TestWatcher_ReattachSkipsWhatTheSurvivingStreamDelivered(t *testing.T) {
 	}
 }
 
+// The bug, on podman 5.7: it stamps a log line to the second, and a run's start
+// to the nanosecond. A line of the new run stamped 12:28:59 looked older than
+// the run it belonged to, which started at 12:28:59.818, so the reattach took
+// the previous stream to have ended with the old run and replayed the lot.
+func TestWatcher_ReattachAllowsForTimestampsToTheSecond(t *testing.T) {
+	w, d := newTestWatcher()
+	d.setStarted(api.ID, time.Now().Add(-10*time.Minute))
+	_ = w.Attach(api)
+
+	second := time.Now().Add(-5 * time.Second).Truncate(time.Second).Add(818 * time.Millisecond)
+	last := second.Truncate(time.Second)
+	d.streams[0].lastLine = last
+	d.streams[0].lastLines = []string{"line 1"}
+	d.setStarted(api.ID, second)
+	_ = w.Attach(api)
+
+	if got := d.streams[1].from; !got.Equal(last) {
+		t.Errorf("reattach replayed from %v, want %v: the last line delivered, stamped in the second the run started",
+			got.Format(time.RFC3339Nano), last.Format(time.RFC3339Nano))
+	}
+	if got := d.streams[1].skipped; !slices.Equal(got, []string{"line 1"}) {
+		t.Errorf("reattach was told to drop %q, want the line already delivered", got)
+	}
+}
+
 // On Docker the previous stream ended when the container stopped, before the
 // new run started, so there is nothing to drop and the replay is from the
 // run's start, as it always was.
