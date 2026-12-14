@@ -66,8 +66,14 @@ Two readings that were considered and rejected:
   the starting process.
 - **The agent must be able to fall back.** If Running Man is not running, the agent
   should get on with starting its own processes. It should never be blocked.
-- **Tests stay fast.** The core suite runs in a second or two. Anything slower is
-  tagged and run only before review.
+- **Tests stay fast.** Almost anything here worth testing can be tested in a few
+  milliseconds, and the core suite runs in seconds, so it is run before every commit. A
+  test that takes over half a second is examined: for an inefficiency in the code, or for
+  a quicker way to prove the same thing. If there is neither and the test is valid, it
+  stays, with a comment saying why, and is looked at again whenever the suite is timed
+  (`make test-slow`). The `integration` tag is for tests that need something outside the
+  repository -- Docker, podman -- and is not somewhere to put a slow test: that only makes
+  a second slow suite.
 - **Known-vulnerable dependencies are fixed, never suppressed.** **Do not add a
   govulncheck allowlist.** A suppression quietly outlives the problem by months, where a
   red check is a reminder to go and look. Everything govulncheck reports is actionable.

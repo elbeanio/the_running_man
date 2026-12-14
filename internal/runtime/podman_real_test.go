@@ -234,3 +234,22 @@ func TestRealPodman_RestartIsCapturedOnce(t *testing.T) {
 		}
 	}
 }
+
+// The socket is resolved once, so the TUI and the API report the same
+// endpoint, and it is a unix:// URL or empty.
+//
+// Here, not with the untagged tests, because NewPodman runs the podman CLI to
+// find the socket: the result, and the third of a second it took, depended on
+// what the machine had installed. It asks nothing of a running podman, so it
+// does not skip without one.
+func TestRealPodman_EndpointIsStableAcrossCalls(t *testing.T) {
+	p := NewPodman()
+	first := p.Endpoint()
+	second := p.Endpoint()
+	if first != second {
+		t.Errorf("Endpoint resolved differently across calls: %q vs %q", first, second)
+	}
+	if first != "" && !strings.HasPrefix(first, "unix://") {
+		t.Errorf("Endpoint not a unix:// URL or empty: %q", first)
+	}
+}

@@ -36,9 +36,14 @@ Note in particular that **instance** (not "session") means one Running Man run, 
 
 ### Tests
 
-- The core suite runs in a second or two. Anything slower is a bug in the test, not a fact
-  about the suite.
-- Tag longer or more integrated tests and run them only before review.
+- The core suite runs in seconds, and almost any single test in a few milliseconds. A
+  test over half a second is to be examined, not accepted: look for an inefficiency in
+  the code, or a quicker way to prove the same thing. `make test-slow` lists them. One
+  that is valid and cannot be quicker stays, with a comment saying why.
+- Do not prove that something did not happen by sleeping and looking. Wait for the event
+  after which it would have happened, then look.
+- The `integration` tag is for tests that need Docker or podman, run before review. It is
+  not somewhere to put a slow test.
 - **When fixing a bug, write the failing test first**, and confirm it fails for the right
   reason before fixing. A regression test that passes against the unfixed code is worthless
   — this has happened here: a volume-based test for lost output passed on the broken code,
@@ -70,7 +75,8 @@ are not for publication. It is excluded via `.git/info/exclude`, not `.gitignore
 ## Quick reference
 
 ```bash
-make test          # unit tests (seconds; anything slower is a bug)
+make test          # unit tests (seconds)
+make test-slow     # list tests over half a second, each to be examined
 make test-race     # race detector
 make lint          # golangci-lint
 make skill:link    # symlink the agent skill into ~/.claude/skills

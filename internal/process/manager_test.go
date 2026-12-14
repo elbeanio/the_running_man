@@ -32,6 +32,7 @@ func waitAsync(m *Manager, timeout time.Duration) (returned bool, err error) {
 // made Wait() never return for any configuration, hanging both this package's
 // tests and internal/api's until the Go test timeout panicked.
 func TestManager_WaitReturnsWhenNoRecurringProcesses(t *testing.T) {
+	t.Parallel()
 	handler := func(source string, line string, timestamp time.Time, isStderr bool) {}
 
 	configs := []ProcessConfig{
@@ -58,6 +59,7 @@ func TestManager_WaitReturnsWhenNoRecurringProcesses(t *testing.T) {
 // stopped, so Wait() must keep blocking while one exists. Guards against
 // "fixing" the hang by deleting the ctx.Done() wait outright.
 func TestManager_WaitBlocksWhileRecurringProcessExists(t *testing.T) {
+	t.Parallel()
 	handler := func(source string, line string, timestamp time.Time, isStderr bool) {}
 
 	configs := []ProcessConfig{
@@ -78,10 +80,22 @@ func TestManager_WaitBlocksWhileRecurringProcessExists(t *testing.T) {
 	go func() { done <- manager.Wait() }()
 
 	// Must still be blocked: the recurring process has not been stopped.
+	//
+	// Wait() could only return early once the one-shot process is finished, so
+	// that is waited for first, and Wait() sees it within the same few
+	// instructions. The margin after it is for the scheduler. This was a blind
+	// 500ms, which proved nothing if the one-shot had happened to still be
+	// running when it ran out.
+	if !waitFor(5*time.Second, func() bool {
+		info, err := manager.GetProcess("oneshot")
+		return err == nil && info.Status == "stopped"
+	}) {
+		t.Fatal("the one-shot process did not finish")
+	}
 	select {
 	case <-done:
 		t.Fatal("Wait() returned while a recurring process was still scheduled; it should block until the manager is stopped")
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(50 * time.Millisecond):
 	}
 
 	// Stopping the manager cancels the context, which should release Wait().
@@ -97,6 +111,7 @@ func TestManager_WaitBlocksWhileRecurringProcessExists(t *testing.T) {
 }
 
 func TestManager_MultipleProcesses(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	capturedLines := make(map[string][]string)
 
@@ -151,6 +166,7 @@ func TestManager_MultipleProcesses(t *testing.T) {
 }
 
 func TestManager_ExitCodes(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "success", Command: "exit 0", Args: []string{}},
 		{Name: "fail", Command: "exit 42", Args: []string{}},
@@ -178,6 +194,7 @@ func TestManager_ExitCodes(t *testing.T) {
 }
 
 func TestManager_Stop(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "sleep1", Command: "sleep", Args: []string{"10"}},
 		{Name: "sleep2", Command: "sleep", Args: []string{"10"}},
@@ -214,6 +231,7 @@ func TestManager_Stop(t *testing.T) {
 }
 
 func TestManager_Restart(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	restartCount := 0
 
@@ -273,6 +291,7 @@ func TestManager_Restart(t *testing.T) {
 }
 
 func TestManager_RestartNonExistent(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "echo1", Command: "echo", Args: []string{"test"}},
 	}
@@ -295,6 +314,7 @@ func TestManager_RestartNonExistent(t *testing.T) {
 }
 
 func TestManager_StartFailure(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "invalid", Command: "this-command-does-not-exist", Args: []string{}},
 	}
@@ -321,6 +341,7 @@ func TestManager_StartFailure(t *testing.T) {
 }
 
 func TestManager_PartialStartFailure(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "good", Command: "echo", Args: []string{"test"}},
 		{Name: "bad", Command: "this-command-does-not-exist", Args: []string{}},
@@ -350,6 +371,7 @@ func TestManager_PartialStartFailure(t *testing.T) {
 }
 
 func TestManager_ConcurrentAccess(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "echo1", Command: "echo", Args: []string{"test1"}},
 		{Name: "echo2", Command: "echo", Args: []string{"test2"}},
@@ -380,6 +402,7 @@ func TestManager_ConcurrentAccess(t *testing.T) {
 // Batch 3: GetProcess and ListProcesses tests
 
 func TestGetProcess_Found_Running(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "test-sleep", Command: "sleep", Args: []string{"5"}},
 	}
@@ -414,6 +437,7 @@ func TestGetProcess_Found_Running(t *testing.T) {
 }
 
 func TestGetProcess_Found_Stopped(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "test-echo", Command: "echo", Args: []string{"test"}},
 	}
@@ -440,6 +464,7 @@ func TestGetProcess_Found_Stopped(t *testing.T) {
 }
 
 func TestGetProcess_NotFound(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "existing", Command: "echo", Args: []string{"test"}},
 	}
@@ -461,6 +486,7 @@ func TestGetProcess_NotFound(t *testing.T) {
 }
 
 func TestListProcesses_ExitCodeAlwaysPresent(t *testing.T) {
+	t.Parallel()
 	configs := []ProcessConfig{
 		{Name: "running-proc", Command: "sleep", Args: []string{"5"}},
 		{Name: "stopped-proc", Command: "echo", Args: []string{"done"}},
@@ -525,6 +551,7 @@ func waitForManagerPIDs(m *Manager, timeout time.Duration) error {
 }
 
 func TestManager_RestartOnCrash(t *testing.T) {
+	t.Parallel()
 	handler := func(source string, line string, timestamp time.Time, isStderr bool) {
 		// Log output for debugging
 		t.Logf("[%s] %s", source, line)
@@ -572,6 +599,7 @@ func TestManager_RestartOnCrash(t *testing.T) {
 }
 
 func TestManager_NoRestartOnCleanExit(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	lines := []string{}
 	runCount := 0
@@ -624,6 +652,7 @@ func TestManager_NoRestartOnCleanExit(t *testing.T) {
 }
 
 func TestManager_NoRestartWhenDisabled(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	lines := []string{}
 
@@ -672,6 +701,7 @@ func TestManager_NoRestartWhenDisabled(t *testing.T) {
 // had no ProcessState forever: pid -1, status "running", exit code -1,
 // regardless of whether the runs were succeeding or failing.
 func TestManager_RecurringProcessReportsRealState(t *testing.T) {
+	t.Parallel()
 	handler := func(source, line string, ts time.Time, isStderr bool) {}
 	configs := []ProcessConfig{
 		{Name: "ticker", Command: "echo tick", Interval: "1h"},
@@ -710,6 +740,7 @@ func TestManager_RecurringProcessReportsRealState(t *testing.T) {
 // A recurring process whose last run failed must say so, not be smoothed over
 // into "waiting".
 func TestManager_RecurringProcessFailureIsVisible(t *testing.T) {
+	t.Parallel()
 	handler := func(source, line string, ts time.Time, isStderr bool) {}
 	configs := []ProcessConfig{
 		{Name: "broken", Command: "exit 4", Interval: "1h"},
@@ -747,6 +778,7 @@ func TestManager_RecurringProcessFailureIsVisible(t *testing.T) {
 // phase 3 -- a process exited 1 having printed a clear message, and /errors
 // was empty.
 func TestManager_NonZeroExitIsReportedToTheBuffer(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var lines []string
 	handler := func(source, line string, ts time.Time, isStderr bool) {
@@ -786,6 +818,7 @@ func TestManager_NonZeroExitIsReportedToTheBuffer(t *testing.T) {
 
 // A clean exit must not manufacture an error entry.
 func TestManager_ZeroExitIsNotReportedAsFailure(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var lines []string
 	handler := func(source, line string, ts time.Time, isStderr bool) {
@@ -816,6 +849,7 @@ func TestManager_ZeroExitIsNotReportedAsFailure(t *testing.T) {
 // A recurring process failing every run would otherwise be invisible: each run
 // exits and is replaced by the next.
 func TestManager_RecurringFailureIsReportedToTheBuffer(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var lines []string
 	handler := func(source, line string, ts time.Time, isStderr bool) {

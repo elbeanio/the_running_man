@@ -38,9 +38,12 @@ func poll(ctx context.Context, what string, try func(context.Context) error) err
 	}
 }
 
-// portSettle is how long a connection must stay open, silent or talking, to
+// PortSettle is how long a connection must stay open, silent or talking, to
 // count as a server rather than a forwarder hanging up.
-const portSettle = 250 * time.Millisecond
+const PortSettle = 250 * time.Millisecond
+
+// portSettle is PortSettle, shortened by tests.
+var portSettle = PortSettle
 
 // Port passes once a TCP connection to localhost:port succeeds and is not
 // closed at once.
