@@ -244,9 +244,11 @@ type SourceType string
 
 const (
 	SourceTypeProcess SourceType = "process"
-	SourceTypeDocker  SourceType = "docker"
-	SourceTypeSystem  SourceType = "system" // running-man itself
-	SourceTypeTraces  SourceType = "traces"
+	// SourceTypeContainer is a container's output, from whichever container
+	// runtime. It was "docker" until podman became a runtime.
+	SourceTypeContainer SourceType = "container"
+	SourceTypeSystem    SourceType = "system" // running-man itself
+	SourceTypeTraces    SourceType = "traces"
 	// SourceTypeOTLP is a log record POSTed to the OTLP receiver's /v1/logs
 	// rather than captured from a process we started -- typically a browser,
 	// which has no stdout. Its name and timestamp come from the sender, so an

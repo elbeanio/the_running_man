@@ -113,7 +113,9 @@ curl --unix-socket "$SOCK" "http://localhost/logs?limit=0"
 }
 ```
 
-`source_type` is `process`, `docker`, `system` (Running Man itself) or `otlp`.
+`source_type` is `process`, `container`, `system` (Running Man itself) or `otlp`.
+`container` is a container of either runtime, Docker or podman; it was `docker` until
+podman became one, so anything comparing the value against `docker` needs changing.
 `stacktrace` and `trace_id` appear only when there is one.
 
 ---

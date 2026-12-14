@@ -589,9 +589,11 @@ components:
           description: Stack trace if this is an error with traceback (Python, etc.)
         source_type:
           type: string
-          enum: [process, docker, system, traces, otlp]
+          enum: [process, container, system, traces, otlp]
           description: |
-            What kind of producer the source is. `otlp` entries were POSTed to the
+            What kind of producer the source is. `container` is a container of
+            either runtime, Docker or podman; it was `docker` until podman became
+            one. `otlp` entries were POSTed to the
             OTLP receiver rather than captured from a process, so their source name
             and timestamp come from the sender.
         trace_id:
@@ -772,8 +774,8 @@ components:
           description: Name of the source
         type:
           type: string
-          enum: [process, docker, system, traces, otlp]
-          description: What kind of source it is
+          enum: [process, container, system, traces, otlp]
+          description: What kind of source it is; see LogEntry.source_type
         entry_count:
           type: integer
           description: Number of log entries from this source

@@ -660,7 +660,7 @@ func runCommand(args []string) {
 	}
 
 	dockerLineHandler := func(source string, line string, timestamp time.Time, isStderr bool) {
-		appendEntries(parse(source, "docker", line, timestamp, isStderr))
+		appendEntries(parse(source, "container", line, timestamp, isStderr))
 	}
 
 	systemLineHandler := func(source string, line string, timestamp time.Time, isStderr bool) {

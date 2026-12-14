@@ -250,8 +250,8 @@ func TestSortSourcesWithTypes(t *testing.T) {
 			},
 			sourceTypes: map[string]string{
 				"running-man":           "system",
-				"the_running_man-web-1": "docker",
-				"the_running_man-db-1":  "docker",
+				"the_running_man-web-1": "container",
+				"the_running_man-db-1":  "container",
 				"my-process":            "process",
 				"another-process":       "process",
 			},
@@ -289,9 +289,9 @@ func TestSortSourcesWithTypes(t *testing.T) {
 				"myapp-nginx-1",
 			},
 			sourceTypes: map[string]string{
-				"myapp-redis-1":    "docker",
-				"myapp-postgres-1": "docker",
-				"myapp-nginx-1":    "docker",
+				"myapp-redis-1":    "container",
+				"myapp-postgres-1": "container",
+				"myapp-nginx-1":    "container",
 			},
 			expected: []string{
 				"myapp-nginx-1",    // docker (alphabetical)
@@ -321,8 +321,8 @@ func TestSortSourcesWithTypes(t *testing.T) {
 			},
 			sourceTypes: map[string]string{
 				"running-man":  "system",
-				"my_app_web_1": "docker",
-				"my_app_db_1":  "docker",
+				"my_app_web_1": "container",
+				"my_app_db_1":  "container",
 				// "simple" has no type -> unknown
 			},
 			expected: []string{
@@ -352,14 +352,14 @@ func TestSortSourcesWithTypes(t *testing.T) {
 	}
 }
 
-func TestIsDockerContainer(t *testing.T) {
+func TestIsContainer(t *testing.T) {
 	tests := []struct {
 		name        string
 		input       string
 		sourceTypes map[string]string
 		expected    bool
 	}{
-		{"docker with type info", "myapp-web-1", map[string]string{"myapp-web-1": "docker"}, true},
+		{"docker with type info", "myapp-web-1", map[string]string{"myapp-web-1": "container"}, true},
 		{"process with type info", "backend", map[string]string{"backend": "process"}, false},
 		{"no type info", "unknown", nil, false},
 		{"running-man special", "running-man", map[string]string{"running-man": "system"}, false},
@@ -367,9 +367,9 @@ func TestIsDockerContainer(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := isDockerContainer(tt.input, tt.sourceTypes)
+			result := isContainer(tt.input, tt.sourceTypes)
 			if result != tt.expected {
-				t.Errorf("isDockerContainer(%q) = %v, expected %v", tt.input, result, tt.expected)
+				t.Errorf("isContainer(%q) = %v, expected %v", tt.input, result, tt.expected)
 			}
 		})
 	}
