@@ -120,7 +120,7 @@ func TestPodmanFindComposeCommand_MissingBinary(t *testing.T) {
 
 // TestContainerEventFromWire_DieAction ensures actions other than start
 // map through unchanged. Restart / die / stop / kill all funnel into the
-// same ContainerEvent.Type field; the supervisor reads Type == "start"
+// same ContainerEvent.Type field; Running Man reads Type == "start"
 // for attach and any non-start for stop-side cleanup, so the field
 // must round-trip.
 func TestContainerEventFromWire_DieAction(t *testing.T) {
@@ -231,7 +231,7 @@ func TestPodman_ContainerTTY_RoundTripTrueJSON(t *testing.T) {
 
 // TestPodman_LongIDShortened covers that Container.ID is the 12-char
 // prefix. Long IDs are returned by podman at full sha256 length; the
-// supervisor code uses ID everywhere, so a future change that omits
+// Running Man uses ID everywhere, so a future change that omits
 // the prefix breaks the TUI's display.
 func TestPodman_LongIDShortened(t *testing.T) {
 	cs := []Container{{ID: shortID("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")}, {ID: shortID("short")}}

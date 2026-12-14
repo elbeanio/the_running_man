@@ -42,7 +42,7 @@ import (
 type Podman struct {
 	socketOnce sync.Once
 	socket     string
-	// sent1-53u: socket is a unix path or, when CONTAINER_HOST names a
+	// socket is a unix path or, when CONTAINER_HOST names a
 	// tcp:// endpoint, a host:port the dialer dials over TCP.
 	socketIsTCP bool
 	socketErr   error
@@ -79,7 +79,7 @@ func (p *Podman) Close() error {
 // Ping verifies the podman daemon is reachable. Hits the daemon's `/_ping`
 // endpoint, which is a no-content 200 OK; matching status, we report
 // healthy. Connection refused / socket-not-found / 5xx all surface as an
-// error so the supervisor can refuse to start.
+// error so Running Man can refuse to start.
 func (p *Podman) Ping(ctx context.Context) error {
 	if _, err := p.connectedSocket(); err != nil {
 		return err
@@ -183,7 +183,7 @@ func (p *Podman) containerEventFromWire(e Event, project string) ContainerEvent 
 // project, inspect each, and record the service names whose State ==
 // "exited" and ExitCode == 0. Reading the inspect response per
 // container costs an extra round-trip per container; podman tolerates
-// this for the small project sizes the supervisor targets. Larger
+// this for the small project sizes Running Man targets. Larger
 // projects will eventually need a bulk API.
 func (p *Podman) CompletedServices(ctx context.Context, project string) (map[string]bool, error) {
 	if project == "" {
@@ -461,7 +461,7 @@ func (p *Podman) Inspect(ctx context.Context, id string) (Container, error) {
 }
 
 // inspectFull returns the raw /containers/{id}/json response. Inspect maps
-// to the supervisor-shaped Container; readiness checks need fields that
+// to the Container Running Man reads; readiness checks need fields that
 // mapping deliberately drops (State.Health), so they call this directly.
 func (p *Podman) inspectFull(ctx context.Context, id string) (podmanContainerInspect, error) {
 	if _, err := p.connectedSocket(); err != nil {
@@ -760,7 +760,7 @@ type podmanContainerInspect struct {
 		Status    string `json:"Status"`
 		ExitCode  int    `json:"ExitCode"`
 		StartedAt string `json:"StartedAt"`
-		// sent1-1sd: State.Health is what podman exposes for a
+		// State.Health is what podman exposes for a
 		// compose-declared healthcheck ("starting" / "healthy" /
 		// "unhealthy"); absent, or "none", when the service
 		// declares no healthcheck at all. Only WaitServiceHealthy
@@ -815,7 +815,7 @@ func podmanSummaryToContainer(s podmanContainerSummary) Container {
 
 // podmanInspectToContainer mirrors podmanSummaryToContainer for the
 // /inspect endpoint. The inspect response is richer (StartedAt,
-// FinishedAt, Health); only the fields the supervisor reads migrate
+// FinishedAt, Health); only the fields Running Man reads migrate
 // across for now. TTY is filled here so the streamer can decide
 // whether to demux.
 func podmanInspectToContainer(inf podmanContainerInspect) Container {

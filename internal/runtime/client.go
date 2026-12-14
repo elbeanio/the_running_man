@@ -139,7 +139,7 @@ func (c *Client) List(ctx context.Context) ([]Container, error) {
 // Status and ExitCode, plus the Compose-aware labels, into the runtime's
 // Container. Other fields of InspectResponse (NetworkSettings, GraphDriver,
 // Health) are still reachable through the underlying moby client for
-// callers that need them; only the fields the supervisor reads migrate
+// callers that need them; only the fields Running Man reads migrate
 // across here.
 func (c *Client) Inspect(ctx context.Context, id string) (Container, error) {
 	res, err := c.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
@@ -203,7 +203,7 @@ func (c *Client) Logs(ctx context.Context, id string, opts LogOpts) (io.ReadClos
 // Events streams Docker container events from /events into dst.
 // Docker's event message shape and the runtime's Event shape are not
 // 1:1 — the wire has Type != "container" in some cases and carries
-// richer Actor.Attributes — but the supervisor only reads Action / Actor
+// richer Actor.Attributes — but Running Man only reads Action / Actor
 // ID / timestamp, which are all available.
 func (c *Client) Events(ctx context.Context, opts EventOpts, dst chan<- Event) error {
 	res := c.cli.Events(ctx, client.EventsListOptions{
@@ -270,7 +270,7 @@ func dockerSummaryToContainer(s container.Summary) Container {
 }
 
 // dockerInspectToContainer adapts a moby inspect response into the
-// runtime's Container. The supervisor reads State.Status, Exit, TTY
+// runtime's Container. Running Man reads State.Status, Exit, TTY
 // (for log-stream demux), and the compose labels; the rest of
 // InspectResponse is still reachable through the underlying moby
 // client.

@@ -712,7 +712,7 @@ func runCommand(args []string) {
 			fmt.Printf("  not watched (inactive profiles): %s\n", strings.Join(gated, ", "))
 		}
 
-		// Create container-runtime client. The supervisor's call sites
+		// Create container-runtime client. The call sites below
 		// hold a runtime.Runtime and the dispatcher selects docker or
 		// podman here, based on the resolved `finalRuntime` from earlier
 		// in this function.

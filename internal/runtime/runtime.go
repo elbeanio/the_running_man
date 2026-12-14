@@ -1,12 +1,12 @@
 // Package runtime defines the Container-Runtime abstraction over Docker and
 // Podman.
 //
-// The Running Man supervisor talks to one runtime per instance. Today Docker
-// is the default; podman is opt-in via the `runtime:` configuration field.
-// The interface intentionally mirrors what the supervisor actually reads:
-// list, inspect, wait, logs, events, and the runtime's preferred compose
-// CLI. Internal abstractions (the moby client in docker.go, podman's REST
-// adapter in podman.go once it lands) sit alongside as siblings.
+// Running Man talks to one runtime per instance. Docker is the default;
+// podman is opt-in via the `runtime:` configuration field. The interface
+// mirrors what Running Man actually reads: list, inspect, wait, logs,
+// events, and the runtime's preferred compose CLI. The two implementations
+// sit alongside as siblings: the moby client in client.go, and podman's REST
+// adapter in podman.go.
 package runtime
 
 import (
@@ -20,20 +20,19 @@ import (
 //
 // The interface is intentionally wide: it covers both the low-level calls
 // (Endpoint, List, Inspect, Wait, Logs, Events, FindCommand) and the
-// compose-aware helpers the supervisor uses (DiscoverContainersInProject,
+// compose-aware helpers Running Man uses (DiscoverContainersInProject,
 // WatchEvents, CompletedServices, WaitServiceHealthy, WaitServiceLog).
-// Implementations that need to defer one of the compose-aware helpers
-// (e.g. podman's WaitServiceHealthy, which has no equivalent wire shape)
-// return a documented error rather than crash.
+// Both implementations provide all of them.
 type Runtime interface {
 	// Endpoint returns the URL where the runtime exposes its REST API.
-	// Docker-side: `docker://<host>`; podman-side: `unix://<path>`.
+	// Docker-side: `docker://<host>`; podman-side: `unix://<path>`, or
+	// `tcp://<host:port>`.
 	Endpoint() string
 
 	// Close releases any underlying resources. Idempotent.
 	Close() error
 
-	// Ping verifies the runtime is reachable. Called at supervisor start.
+	// Ping verifies the runtime is reachable. Called at startup.
 	Ping(ctx context.Context) error
 
 	// List returns every container the runtime knows about, regardless of
@@ -129,7 +128,7 @@ func parseStartedAt(s string) (time.Time, error) {
 //
 // Action is the lifecycle verb ("start", "die", "restart", "stop", "kill",
 // "create", "destroy"). ContainerID is the short 12-char id used elsewhere
-// in the supervisor. Name / ServiceName / Image come from the runtime's
+// in Running Man. Name / ServiceName / Image come from the runtime's
 // compose-aware label set; podman and docker both carry them, in slightly
 // different places on the wire.
 type ContainerEvent struct {
@@ -140,8 +139,7 @@ type ContainerEvent struct {
 	Image       string
 }
 
-// EventHandler is called once per ContainerEvent delivered to the runtime
-// supervisor's WatchEvents path.
+// EventHandler is called once per ContainerEvent delivered by WatchEvents.
 type EventHandler func(event ContainerEvent)
 
 // LogOpts parameterises a Logs call.

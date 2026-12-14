@@ -71,7 +71,7 @@ func runLabelled(t *testing.T, project, service, script string) string {
 	return name
 }
 
-// One container taken through what the supervisor does with it: found,
+// One container taken through what Running Man does with it: found,
 // waited on, restarted and stopped.
 func TestRealPodman_ContainerLifecycle(t *testing.T) {
 	p := realPodman(t)
