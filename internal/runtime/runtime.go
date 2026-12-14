@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 )
 
 // Runtime is the contract every supported container runtime implements.
@@ -92,6 +93,10 @@ type Runtime interface {
 // demux the log frame. Both docker and podman carry a Tty field on the
 // inspect response Config block, so the canonical field is supported
 // across runtimes.
+//
+// StartedAt is when the container's current run started, and like TTY is
+// filled only by Inspect. A restart keeps the container's ID, so this is
+// what tells one run from the next; the watcher relies on it to reattach.
 type Container struct {
 	ID          string
 	Name        string
@@ -102,6 +107,22 @@ type Container struct {
 	Exit        int
 	Created     int64
 	TTY         bool
+	StartedAt   time.Time
+}
+
+// parseStartedAt reads State.StartedAt from an inspect response, which both
+// runtimes send as RFC 3339. Empty is the zero time. Anything else that does
+// not parse is an error rather than the zero time: every run reporting the
+// same start is exactly how a restart goes unnoticed.
+func parseStartedAt(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("started at %q: %w", s, err)
+	}
+	return at, nil
 }
 
 // ContainerEvent is one entry from the runtime's container event feed.

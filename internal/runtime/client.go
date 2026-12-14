@@ -146,7 +146,13 @@ func (c *Client) Inspect(ctx context.Context, id string) (Container, error) {
 	if err != nil {
 		return Container{}, fmt.Errorf("docker inspect: %w", err)
 	}
-	return dockerInspectToContainer(res.Container), nil
+	ct := dockerInspectToContainer(res.Container)
+	if res.Container.State != nil {
+		if ct.StartedAt, err = parseStartedAt(res.Container.State.StartedAt); err != nil {
+			return Container{}, fmt.Errorf("docker inspect %s: %w", id, err)
+		}
+	}
+	return ct, nil
 }
 
 // Wait blocks until the named container reaches `condition`. Docker

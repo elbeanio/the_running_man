@@ -88,14 +88,10 @@ func NewWatcher(rt Runtime, project string, services []string, history time.Dura
 		if err != nil {
 			return time.Time{}, err
 		}
-		// The started-at field is not on runtime.Container yet; callers who
-		// require it should query the underlying runtime directly. Today, the
-		// supervisor treats logs as starting from the moment of attach, and
-		// the watcher's `seen && equal` restart-detection infers its own
-		// started-at from the supervisor's attach timestamp via the `from`
-		// parameter. Returning zero is conservative.
-		_ = info
-		return time.Time{}, nil
+		// The real start time, never a constant: Attach takes an unchanged
+		// start time to mean the run it is already streaming, so a constant
+		// here makes every restart look like nothing happened.
+		return info.StartedAt, nil
 	}
 	w.open = func(c Container, from time.Time) (stream, error) {
 		s := NewContainerStreamer(rt, c.ID, c.Name, w.handler, w.history)

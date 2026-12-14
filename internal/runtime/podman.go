@@ -555,7 +555,11 @@ func (p *Podman) Inspect(ctx context.Context, id string) (Container, error) {
 	if err != nil {
 		return Container{}, err
 	}
-	return podmanInspectToContainer(inf), nil
+	ct := podmanInspectToContainer(inf)
+	if ct.StartedAt, err = parseStartedAt(inf.State.StartedAt); err != nil {
+		return Container{}, fmt.Errorf("podman inspect %s: %w", id, err)
+	}
+	return ct, nil
 }
 
 // inspectFull returns the raw /containers/{id}/json response. Inspect maps
@@ -837,8 +841,9 @@ type podmanContainerInspect struct {
 	Image   string `json:"Image"`
 	Created string `json:"Created"`
 	State   struct {
-		Status   string `json:"Status"`
-		ExitCode int    `json:"ExitCode"`
+		Status    string `json:"Status"`
+		ExitCode  int    `json:"ExitCode"`
+		StartedAt string `json:"StartedAt"`
 		// sent1-1sd: State.Health is what podman exposes for a
 		// compose-declared healthcheck ("starting" / "healthy" /
 		// "unhealthy"); absent, or "none", when the service
