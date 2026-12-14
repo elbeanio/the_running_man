@@ -720,7 +720,9 @@ func runCommand(args []string) {
 		switch finalRuntime {
 		case config.RuntimePodman:
 			fmt.Printf("Container runtime: podman\n")
-			rt = runtime.NewPodman()
+			podman := runtime.NewPodman()
+			defer podman.Close()
+			rt = podman
 		default:
 			fmt.Printf("Container runtime: docker\n")
 			dockerClient, err = runtime.NewClient()

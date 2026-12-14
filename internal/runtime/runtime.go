@@ -175,6 +175,9 @@ type Event struct {
 	Action string
 	Actor  string
 	Time   int64
+	// Attributes are the actor's attributes as the runtime sent them: for a
+	// container, its name, image and labels.
+	Attributes map[string]string
 }
 
 // ComposeCommand is a resolved compose CLI entry point. It is the canonical
