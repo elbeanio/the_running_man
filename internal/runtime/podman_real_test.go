@@ -210,13 +210,11 @@ func TestRealPodman_RestartIsCapturedOnce(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	defer func() {
-		if t.Failed() {
-			restarted, _ := p.Inspect(ctx, cs[0].ID)
-			t.Logf("the second run started at %s; lines as they arrived:\n%s",
-				restarted.StartedAt.UTC().Format(time.RFC3339Nano), strings.Join(arrivals, "\n"))
-		}
-	}()
+	// Shown under -v, pass or fail: what a failure here turns on is how each
+	// line's timestamp sits against the run's start, which differs by podman.
+	restarted, _ := p.Inspect(ctx, cs[0].ID)
+	t.Logf("the second run started at %s; lines as they arrived:\n%s",
+		restarted.StartedAt.UTC().Format(time.RFC3339Nano), strings.Join(arrivals, "\n"))
 	if len(runs) != 2 {
 		t.Fatalf("captured lines from %d run(s), want 2: before and after the restart", len(runs))
 	}
