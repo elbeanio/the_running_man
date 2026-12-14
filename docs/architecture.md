@@ -61,6 +61,9 @@ Spawns and monitors child processes, capturing their output.
 - Captures stdout/stderr without blocking
 - Handles graceful shutdown (SIGINT, SIGTERM, SIGHUP), stopping processes in reverse
   config order
+- Stops a process with SIGTERM to it and everything it started, then SIGKILL after 2
+  seconds for whatever is left; a wait on the process returns once all of it is gone
+  (see [How a process is stopped](configuration.md#how-a-process-is-stopped))
 - Optional restart on crash (`restart_on_crash`)
 - Preserves original command for display
 
