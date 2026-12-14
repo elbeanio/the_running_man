@@ -21,10 +21,24 @@ import (
 // after. That one rule is what keeps this simple -- there is no ownership
 // question to answer, and no surprise when you quit.
 
+// composeCommandForRuntime resolves the compose CLI through the session's
+// runtime. Lifted out of the offer functions so the dispatch is testable in
+// isolation -- and so both offer paths dispatch the same way.
+func composeCommandForRuntime(ctx context.Context, rt runtime.Runtime) (runtime.ComposeCommand, error) {
+	return rt.FindCommand(ctx)
+}
+
 // offerToStartCompose is called when no containers were found. Depending on the
 // configured mode it starts the stack, offers to, or declines to.
+//
+// rt is the supervisor's resolved runtime: the compose CLI must come from the
+// SAME runtime the rest of the session talks to. This used to call the global
+// runtime.FindComposeCommand, which prefers docker compose regardless of the
+// --runtime setting -- on a podman machine that resolves docker (the binary is
+// installed) and then fails with "no docker daemon at /var/run/docker.sock".
 func offerToStartCompose(
 	ctx context.Context,
+	rt runtime.Runtime,
 	cfg config.DockerComposeConfig,
 	projectName string,
 	discover func() ([]runtime.Container, error),
@@ -41,7 +55,7 @@ func offerToStartCompose(
 		return nil, notRunning
 	}
 
-	composeCmd, err := runtime.FindComposeCommand(ctx)
+	composeCmd, err := rt.FindCommand(ctx)
 	if err != nil {
 		// Not a hard failure of ours: the stack simply is not running and we
 		// cannot offer to help. Say both things.
@@ -190,8 +204,12 @@ func missingServices(expected []string, running []runtime.Container, completed m
 //
 // Failing to start them is reported, not fatal: part of the stack was running
 // before, and is still worth watching.
+// offerToStartMissing dispatches through rt for the same reason as
+// offerToStartCompose: the missing services must be started by the session's
+// runtime, not by whichever CLI the global resolver happens to prefer.
 func offerToStartMissing(
 	ctx context.Context,
+	rt runtime.Runtime,
 	cfg config.DockerComposeConfig,
 	projectName string,
 	missing []string,
@@ -203,7 +221,7 @@ func offerToStartMissing(
 	if mode == config.ComposeStartNever {
 		return current
 	}
-	composeCmd, err := runtime.FindComposeCommand(ctx)
+	composeCmd, err := rt.FindCommand(ctx)
 	if err != nil {
 		fmt.Printf("[running-man] Cannot offer to start the missing services: %v\n", err)
 		return current

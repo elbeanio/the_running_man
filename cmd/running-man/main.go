@@ -753,7 +753,7 @@ func runCommand(args []string) {
 			// Nothing is up. Offer to start it -- Running Man does not manage
 			// the stack, so this is an offer, and whatever it starts is left
 			// running when Running Man exits.
-			containers, err = offerToStartCompose(ctx, finalCompose, projectName, discover)
+			containers, err = offerToStartCompose(ctx, rt, finalCompose, projectName, discover)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[running-man] %v\n", err)
 				os.Exit(1)
@@ -770,7 +770,7 @@ func runCommand(args []string) {
 			return done
 		}
 		if missing := missingServices(serviceNames, containers, completed()); len(containers) > 0 && len(missing) > 0 {
-			containers = offerToStartMissing(ctx, finalCompose, projectName, missing,
+			containers = offerToStartMissing(ctx, rt, finalCompose, projectName, missing,
 				discover, completed, containers)
 		}
 
