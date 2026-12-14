@@ -104,12 +104,24 @@ jobs:
 
   build:
     name: Build
-    runs-on: ${{ matrix.os }}
+    # Both targets are built on Linux. The macOS build is a cross-compile rather
+    # than a macos-latest job: GitHub regularly fails to allocate a macOS runner
+    # ("The job was not acquired by Runner of type hosted even after multiple
+    # attempts"), which cancels the job after 15 minutes without running a step
+    # and turns the whole run red. There is no cgo here, so cross-compiling
+    # checks the same thing the macOS job did: that the darwin-specific code
+    # compiles.
+    runs-on: ubuntu-latest
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
         go-version: ['1.27']
-    
+        goos: [linux, darwin]
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v7
@@ -125,7 +137,12 @@ jobs:
       run: go mod download
     
     - name: Build
+      env:
+        GOOS: ${{ matrix.goos }}
+        GOARCH: ${{ matrix.goarch }}
       run: go build -o running-man ./cmd/running-man
-    
+
     - name: Test binary
+      # Only the native build can be run here.
+      if: matrix.goos == 'linux'
       run: ./running-man --help || true
