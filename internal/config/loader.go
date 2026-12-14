@@ -46,7 +46,7 @@ func LoadConfig(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("failed to parse config file %s: %w", path, err)
 	}
 
-	// Expand environment variables in command fields
+	// Expand environment variables in the shell and Compose settings
 	cfg.expandEnvVars()
 
 	// Validate

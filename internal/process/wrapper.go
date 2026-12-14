@@ -181,7 +181,10 @@ func NewWithOTEL(name string, command string, args []string, shell string, handl
 		Setsid: true, // Create new session
 	}
 
-	// Start with inherited environment
+	// Start with inherited environment. This is also all the shell has to
+	// expand the command with: Running Man does not expand `$VAR` in a command
+	// itself (see config.expandEnvVars). Variables a config key defines for a
+	// process must be added here, or the command cannot use them.
 	env := os.Environ()
 
 	// Inject OTEL environment variables if enabled
