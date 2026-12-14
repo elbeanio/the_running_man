@@ -116,3 +116,61 @@ func (c *Client) waitContainerLog(ctx context.Context, ct Container, text string
 	defer func() { _ = s.Stop(); _ = s.Wait() }()
 	return matcher.Wait(ctx)
 }
+
+// waitServiceLog is WaitServiceLog for any Runtime: it passes once every
+// running container of the service has written a line containing text in its
+// current run. It is what the podman adapter uses. The Docker client keeps its
+// own WaitServiceLog above, which does the same through the moby client and is
+// left as it was.
+//
+// It goes through ContainerStreamer for the reasons the watcher does: the
+// streamer reads a TTY container's log as the raw stream it is, joins a line
+// split across frames, and can be stopped as soon as the text has appeared --
+// a running container's log has no end to wait for.
+func waitServiceLog(ctx context.Context, rt Runtime, project, service, text string) error {
+	var cs []Container
+	if err := pollReady(ctx, func(ctx context.Context) error {
+		var err error
+		cs, err = rt.DiscoverContainersInProject(ctx, project, []string{service})
+		if err == nil && len(cs) == 0 {
+			// A service being started has none for a moment.
+			err = errors.New("no running container")
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+
+	errs := make([]error, len(cs))
+	var wg sync.WaitGroup
+	for i, ct := range cs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = waitRuntimeContainerLog(ctx, rt, ct, text)
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// waitRuntimeContainerLog waits for text in one container's current run.
+func waitRuntimeContainerLog(ctx context.Context, rt Runtime, ct Container, text string) error {
+	info, err := rt.Inspect(ctx, ct.ID)
+	if err != nil {
+		return err
+	}
+	matcher := health.NewLineMatcher(text)
+	s := NewContainerStreamer(rt, ct.ID, ct.Name, func(_ string, line string, _ time.Time, _ bool) {
+		matcher.Feed(line)
+	}, 0)
+	// From the current run's start: see Client.WaitServiceLog.
+	s.ReplayFrom(info.StartedAt)
+	// The watcher already shows these lines; this stream only reads them.
+	s.Quiet()
+	if err := s.Start(); err != nil {
+		return err
+	}
+	defer func() { _ = s.Stop(); _ = s.Wait() }()
+	return matcher.Wait(ctx)
+}

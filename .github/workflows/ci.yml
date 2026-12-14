@@ -57,6 +57,51 @@ jobs:
     - name: Run golangci-lint
       run: $(go env GOPATH)/bin/golangci-lint run --timeout 5m
 
+  # The podman adapter is hand-written against podman's REST API, so it is
+  # only as right as the last time it met a real podman. The Ubuntu runners
+  # ship one.
+  podman:
+    name: Podman
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: '1.27'
+        check-latest: true
+        cache-dependency-path: go.sum
+
+    - name: Install dependencies
+      run: go mod download
+
+    # Before the service starts and CONTAINER_HOST is set: these find their
+    # fake socket through a `podman` shim on PATH, which CONTAINER_HOST
+    # would override.
+    - name: Test the adapter against a fake of podman's API
+      run: go test -tags integration -count=1 -run Podman -skip RealPodman ./internal/runtime
+
+    - name: Start podman's API service
+      run: |
+        podman --version
+        # Run directly rather than through the systemd user socket, which
+        # needs a login session the runner does not have.
+        nohup podman system service --time=0 unix:///tmp/podman.sock > /tmp/podman-service.log 2>&1 &
+        for _ in $(seq 1 40); do
+          [ -S /tmp/podman.sock ] && break
+          sleep 0.5
+        done
+        [ -S /tmp/podman.sock ] || { cat /tmp/podman-service.log; exit 1; }
+
+    - name: Test the adapter against podman
+      env:
+        CONTAINER_HOST: unix:///tmp/podman.sock
+        # A skip here would be the job testing nothing and passing.
+        RUNNING_MAN_REQUIRE_PODMAN: "1"
+      run: go test -tags integration -count=1 -run RealPodman -v ./internal/runtime
+
   build:
     name: Build
     # Both targets are built on Linux. The macOS build is a cross-compile rather

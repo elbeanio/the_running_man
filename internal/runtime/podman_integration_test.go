@@ -1,15 +1,19 @@
-//go:build podman_integration
-// +build podman_integration
+//go:build integration
 
-// Live-socket tests. Tagged so plain `make test` skips them on a host
-// without a podman setup; run with
-// `go test -tags podman_integration ./internal/runtime`.
+// The podman adapter against a fake of podman's REST API, found through a
+// `podman` shim on PATH, so the socket resolution is exercised too. Tagged
+// because they take seconds -- the healthcheck tests poll at the real
+// interval -- not because they need podman: run them before review with
+//
+//	go test -tags integration ./internal/runtime
+//
+// The quick tests of the same adapter are in podman_api_test.go, and the ones
+// against a real podman in podman_real_test.go.
 
 package runtime
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -309,8 +313,7 @@ func TestPodman_WatchEvents_FakeServer(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no event delivered within 3s")
 	}
-	<-got // wait for the goroutine to drain; otherwise its defer'd close
-	// races with the channel close introduced by Podman's Events method.
+	<-got // wait for WatchEvents to return before the server is closed
 }
 
 // TestPodman_WaitServiceLog_FakeServer asserts WaitServiceLog opens
@@ -396,15 +399,6 @@ func TestPodman_WaitServiceLog_NoMatchSurfacesAsError(t *testing.T) {
 	}
 }
 
-// multiplexFrame returns the 8-byte header + payload that Docker and
-// podman use to encode stdout/stderr in a multiplexed log stream.
-// stream=1 is stdout, stream=2 is stderr. The func lives next to the
-// tests that need it.
-func multiplexFrame(stream byte, payload []byte) []byte {
-	hdr := []byte{stream, 0, 0, 0, 0, 0, 0, byte(len(payload))}
-	return append(hdr, payload...)
-}
-
 func TestPodman_Logs_FollowStream(t *testing.T) {
 	srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/v1.40/containers/") {
@@ -433,34 +427,6 @@ func TestPodman_Logs_FollowStream(t *testing.T) {
 	n, _ := body_rr.Read(buf)
 	if n < 8 {
 		t.Fatalf("Logs read %d bytes, want >=8", n)
-	}
-}
-
-// newPodmanSocketServer serves an arbitrary http.Handler on a fresh
-// unix-domain socket. Returned socket path can be passed to the podman
-// discovery shim below.
-func newPodmanSocketServer(t *testing.T, h http.Handler) (string, func()) {
-	t.Helper()
-	f, err := os.CreateTemp("", "rm-podman-test-*.sock")
-	if err != nil {
-		t.Fatalf("create sock file: %v", err)
-	}
-	path := f.Name()
-	_ = f.Close()
-	_ = os.Remove(path)
-
-	lis, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatalf("listen unix: %v", err)
-	}
-	srv := httptest.NewUnstartedServer(h)
-	srv.Listener.Close()
-	srv.Listener = lis
-	srv.Start()
-
-	return path, func() {
-		srv.Close()
-		_ = os.Remove(path)
 	}
 }
 

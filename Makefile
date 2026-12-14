@@ -28,6 +28,7 @@ test-coverage:
 # Run the integration tests: the ones tagged `integration`, which use Docker and
 # real processes and signals. -count=1 because a cached pass says nothing about
 # the Docker daemon now. The phase scripts this used to run were deleted long ago.
+# The tests against a real podman are among them; they skip without one.
 INTEGRATION_TIMEOUT ?= 5m
 test-integration:
 	@echo "Running integration tests..."

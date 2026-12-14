@@ -30,9 +30,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"github.com/moby/moby/api/pkg/stdcopy"
 )
 
 // Podman is the podman-backed implementation of Runtime.
@@ -47,6 +46,13 @@ type Podman struct {
 	// tcp:// endpoint, a host:port the dialer dials over TCP.
 	socketIsTCP bool
 	socketErr   error
+
+	// One client for the life of the Podman, so requests share a connection.
+	// A client per request, each with its own transport, left a connection to
+	// the socket open for every request made: a transport keeps its idle
+	// connections until told otherwise, and nothing could tell these.
+	clientOnce sync.Once
+	httpClient atomic.Pointer[http.Client]
 }
 
 // NewPodman returns a Podman runtime. The endpoint socket is resolved
@@ -60,11 +66,13 @@ func NewPodman() *Podman {
 // to one implementation but not the other the build fails here.
 var _ Runtime = (*Podman)(nil)
 
-// Close releases any underlying resources. The podman adapter holds an
-// http.Client built on demand; the http.Client is freed by GC, so Close
-// is a no-op. Provided so the runtime satisfies io.Closer-shaped
-// expectations at the dispatcher's discretion.
+// Close closes the connections the adapter holds open to the socket.
+// Idempotent. On a Podman that never made a request it does nothing: in
+// particular it does not resolve the socket, which runs the podman CLI.
 func (p *Podman) Close() error {
+	if c := p.httpClient.Load(); c != nil {
+		c.CloseIdleConnections()
+	}
 	return nil
 }
 
@@ -91,10 +99,8 @@ func (p *Podman) Ping(ctx context.Context) error {
 	return nil
 }
 
-// DiscoverContainersInProject returns running containers in the named
-// Compose project. The implementation re-uses List and filters by the
-// project label; matches the docker-side behaviour closely enough that
-// the supervisor's discover() helper does not branch on the runtime.
+// DiscoverContainersInProject returns the running containers of the named
+// Compose project's services, in the order the services were asked for.
 func (p *Podman) DiscoverContainersInProject(ctx context.Context, project string, services []string) ([]Container, error) {
 	if _, err := p.connectedSocket(); err != nil {
 		return nil, err
@@ -107,86 +113,65 @@ func (p *Podman) DiscoverContainersInProject(ctx context.Context, project string
 		return nil, fmt.Errorf("podman discover: %w", err)
 	}
 
-	want := make(map[string]bool, len(services))
-	for _, s := range services {
-		want[s] = true
-	}
-
+	// Running containers only, as on the Docker side, which asks the daemon
+	// for nothing else. A stopped container of the project is not the stack
+	// being up, and has no log stream worth attaching to.
 	var matched []Container
-	seen := make(map[string]bool)
-	for _, c := range all {
-		if c.ProjectName != project {
+	asked := make(map[string]bool, len(services))
+	for _, service := range services {
+		if asked[service] {
 			continue
 		}
-		if !want[c.ServiceName] {
-			continue
+		asked[service] = true
+		for _, c := range all {
+			if c.ProjectName == project && c.ServiceName == service && c.State == "running" {
+				matched = append(matched, c)
+			}
 		}
-		if seen[c.ID] {
-			continue
-		}
-		seen[c.ID] = true
-		matched = append(matched, c)
 	}
 	return matched, nil
 }
 
-// WatchEvents streams Compose-aware container events into fn until ctx
-// is cancelled or the podman event feed closes.
+// WatchEvents calls fn for each lifecycle event of the project's containers
+// until ctx is cancelled or podman closes the event stream.
 //
-// Each event row reads `podmanActor.Attributes["name"]` and
-// `podmanActor.Attributes["com.docker.compose.service"]` for the
-// classifier the supervisor already understands, so the rest of the
-// supervisor code reads `ContainerEvent` field-uniformly.
+// It reads the stream on the calling goroutine. An earlier version read it on
+// a second goroutine and passed events over a channel, which it closed on the
+// way out while that goroutine could still be sending.
 func (p *Podman) WatchEvents(ctx context.Context, project string, fn EventHandler) error {
 	if project == "" {
 		return errors.New("podman watch: empty project name")
 	}
-	dst := make(chan Event, 16)
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- p.Events(ctx, EventOpts{Filters: map[string][]string{
-			"type":  {"container"},
-			"label": {"com.docker.compose.project=" + project},
-		}}, dst)
-		close(errCh)
-	}()
-	defer close(dst)
-
-	for {
-		select {
-		case raw, ok := <-dst:
-			if !ok {
-				return nil
+	err := p.streamEvents(ctx, EventOpts{Filters: map[string][]string{
+		"type":  {"container"},
+		"label": {"com.docker.compose.project=" + project},
+	}}, func(e Event) {
+		// The same events the Docker side passes on. podman sends others --
+		// init, create, remove -- that are not a container starting or stopping.
+		switch e.Action {
+		case "start", "restart", "die", "stop", "kill":
+			if fn != nil {
+				fn(p.containerEventFromWire(e, project))
 			}
-			if fn == nil {
-				continue
-			}
-			fn(p.containerEventFromWire(raw, project))
-		case err := <-errCh:
-			if err == nil || errors.Is(err, context.Canceled) {
-				return nil
-			}
-			return fmt.Errorf("podman watch: %w", err)
-		case <-ctx.Done():
-			return ctx.Err()
 		}
+	})
+	if err != nil && ctx.Err() == nil {
+		return fmt.Errorf("podman watch: %w", err)
 	}
+	return nil
 }
 
-// containerEventFromWire translates one Runtime.Event row into a
-// ContainerEvent suitable for the supervisor's WatchEvents callback.
-//
-// Today the wire is parsed lightly: only Action / ContainerID. ServiceName /
-// Name / Image rely on compose-aware label attributes that the slim
-// Event type does not currently carry, so they stay empty. This is
-// sufficient for the supervisor's `start`/`die`/`restart`/`stop`/`kill`
-// gating; richer classification can land later by extending Event. If
-// callers need them now, callers should look up the container via
-// Inspect(ctx, id) at the call site.
+// containerEventFromWire translates one event into the ContainerEvent the
+// watcher reads. The name, image and Compose service come from the actor's
+// attributes, where podman puts them as Docker does. Without the service name
+// the watcher takes the event for a service it is not watching and drops it.
 func (p *Podman) containerEventFromWire(e Event, project string) ContainerEvent {
 	return ContainerEvent{
 		Type:        e.Action,
 		ContainerID: shortID(e.Actor),
+		Name:        e.Attributes["name"],
+		ServiceName: e.Attributes["com.docker.compose.service"],
+		Image:       e.Attributes["image"],
 	}
 }
 
@@ -274,11 +259,8 @@ func (p *Podman) WaitServiceHealthy(ctx context.Context, project string, service
 	})
 }
 
-// WaitServiceLog polls the named service's containers, opens their log
-// streams, and waits for one line containing text in each container's
-// current run. Unlike the docker-side, podman's `_ping` and
-// `/containers/{id}/json` both surface REST-shape `/startedat` so we
-// can read container started-at without an extra inspect call.
+// WaitServiceLog passes once every running container of the service has
+// written a line containing text in its current run. See waitServiceLog.
 func (p *Podman) WaitServiceLog(ctx context.Context, project string, service string, text string) error {
 	if project == "" {
 		return errors.New("podman waitlog: empty project name")
@@ -289,116 +271,20 @@ func (p *Podman) WaitServiceLog(ctx context.Context, project string, service str
 	if text == "" {
 		return nil
 	}
-	cs, err := p.DiscoverContainersInProject(ctx, project, []string{service})
-	if err != nil {
-		return err
-	}
-	if len(cs) == 0 {
-		return errors.New("podman waitlog: no running container for service " + service)
-	}
-	healthyCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	errs := make([]error, len(cs))
-	var wg sync.WaitGroup
-	for i, c := range cs {
-		wg.Add(1)
-		go func(i int, c Container) {
-			defer wg.Done()
-			errs[i] = p.waitContainerLog(healthyCtx, c, text)
-		}(i, c)
-	}
-	wg.Wait()
-	return errors.Join(errs...)
-}
-
-// waitContainerLog opens one container's log stream and waits for text
-// in the current run. Mirrors the docker-side behaviour, using the
-// runtime's Logs() for the wire stream and the same line-matcher
-// algorithm.
-//
-// Note: the multiplexed-frame stream is the same shape as Docker's. We
-// demux with moby's stdcopy (already in the dep graph via the docker
-// side) so a TTY container's frames do not leak into stdout.
-//
-// The matcher used here is `internal/health.NewLineMatcher`. mirror
-// of the docker-side flow; broadcasts text matches to the supervisor's
-// process manager via the channel-supplied callback.
-func (p *Podman) waitContainerLog(ctx context.Context, c Container, text string) error {
-	body, err := p.Logs(ctx, c.ID, LogOpts{Follow: true})
-	if err != nil {
-		return fmt.Errorf("podman waitlog: open %s: %w", c.ID, err)
-	}
-	defer body.Close()
-
-	matcher := newPodmanLineMatcher(text)
-	stdout := &podmanLineWriter{matcher: matcher, isStderr: false}
-	stderr := &podmanLineWriter{matcher: matcher, isStderr: true}
-	_, _ = stdcopy.StdCopy(stdout, stderr, body)
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-	if matcher.matched() {
-		return nil
-	}
-	return fmt.Errorf("podman waitlog: timeout waiting for %q in service %s", text, c.Name)
-}
-
-// podmanLineWriter buffers bytes from a multiplexed frame into lines
-// and feeds them to the matcher.
-type podmanLineWriter struct {
-	matcher  *podmanMatchState
-	isStderr bool
-}
-
-func (w *podmanLineWriter) Write(p []byte) (int, error) {
-	w.matcher.FeedLines(p)
-	return len(p), nil
-}
-
-// podmanMatchState is the simple matcher used on the podman-side
-// WaitServiceLog path. The full matcher in internal/health/ is
-// richer (timestamps, replay); the podman-side initial implementation
-// is intentionally narrower because the WaitServiceLog path is rarely
-// used in practice.
-type podmanMatchState struct {
-	text    string
-	matches bool
-}
-
-func newPodmanLineMatcher(text string) *podmanMatchState {
-	return &podmanMatchState{text: text}
-}
-
-func (m *podmanMatchState) matched() bool { return m.matches }
-func (m *podmanMatchState) result() error {
-	if m.matches {
-		return nil
-	}
-	return errors.New("podman waitlog: text never appeared")
-}
-
-// FeedLines buffers p, splits on \n, and feeds each line to the
-// matcher. Tolerant of partial lines arriving across frames.
-func (m *podmanMatchState) FeedLines(p []byte) {
-	for _, line := range bytes.Split(p, []byte{'\n'}) {
-		if bytes.Contains(line, []byte(m.text)) {
-			m.matches = true
-			return
-		}
-	}
+	return waitServiceLog(ctx, p, project, service, text)
 }
 
 // Compile-time check: *Podman must satisfy Runtime. Update this only when
 // the interface in runtime.go changes.
 var _ Runtime = (*Podman)(nil)
 
-// Endpoint returns the unix:// URL where podman exposes its REST API.
-// The path is cached for the lifetime of the Podman value.
+// Endpoint returns the URL where podman exposes its REST API: unix:// for a
+// socket path, tcp:// when CONTAINER_HOST named a TCP endpoint. Resolved once.
 func (p *Podman) Endpoint() string {
 	p.resolveSocket()
+	if p.socketIsTCP {
+		return "tcp://" + p.socket
+	}
 	return "unix://" + p.socket
 }
 
@@ -412,6 +298,9 @@ func pingSocket(path string, isTCP bool) error {
 			DialContext: dialerFor(path, isTCP),
 		},
 	}
+	// This client is used for one request; without this its connection would
+	// outlive it.
+	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://d/_ping", nil)
@@ -491,8 +380,7 @@ func (p *Podman) resolveSocket() {
 			p.socketErr = fmt.Errorf("podman system info: %w", err)
 			return
 		}
-		raw := strings.TrimSpace(string(out))
-		raw = strings.Trim(raw, `"`)
+		raw := socketPathFromInfo(string(out))
 		if raw == "" {
 			p.socketErr = errors.New("podman system info returned no RemoteSocket.Path")
 			return
@@ -528,6 +416,16 @@ func (p *Podman) resolveSocket() {
 				p.socket, pingErr)
 		}
 	})
+}
+
+// socketPathFromInfo reads the socket path out of what
+// `podman system info --format {{.Host.RemoteSocket.Path}}` printed. podman
+// 6.2 on macOS prints a URL, unix:///run/user/501/podman/podman.sock, where
+// earlier releases print the path alone.
+func socketPathFromInfo(out string) string {
+	raw := strings.TrimSpace(out)
+	raw = strings.Trim(raw, `"`)
+	return strings.TrimPrefix(raw, "unix://")
 }
 
 // List returns every container the podman daemon knows about, in any state.
@@ -643,35 +541,51 @@ func (p *Podman) Logs(ctx context.Context, id string, opts LogOpts) (io.ReadClos
 	return resp.Body, nil
 }
 
-// Events streams container-event-feed entries to dst until ctx is cancelled.
-// Podman's /v1.40/events stream is NDJSON rather than Docker's JSON array,
-// so a line scanner does the splitting.
-//
-// Only entries with Type == "container" are forwarded.
+// Events streams container events to dst until ctx is cancelled or podman
+// closes the stream.
 func (p *Podman) Events(ctx context.Context, opts EventOpts, dst chan<- Event) error {
-	if _, err := p.connectedSocket(); err != nil {
-		return err
+	var cancelled error
+	err := p.streamEvents(ctx, opts, func(e Event) {
+		select {
+		case dst <- e:
+		case <-ctx.Done():
+			cancelled = ctx.Err()
+		}
+	})
+	if cancelled != nil {
+		return cancelled
 	}
+	return err
+}
+
+// streamEvents reads podman's /events stream, one JSON object a line, calling
+// fn for each container event until ctx is cancelled or the stream ends.
+func (p *Podman) streamEvents(ctx context.Context, opts EventOpts, fn func(Event)) error {
 	if err := p.connect(); err != nil {
 		return err
 	}
-	var u strings.Builder
-	u.WriteString("/v1.40/events")
+	query := url.Values{}
 	if opts.Since != "" {
-		u.WriteString("?since=")
-		u.WriteString(url.QueryEscape(opts.Since))
+		query.Set("since", opts.Since)
 	}
-	for k, vs := range opts.Filters {
-		for _, v := range vs {
-			sep := "?"
-			if u.Len() > 0 && strings.Contains(u.String(), "?") {
-				sep = "&"
-			}
-			u.WriteString(sep)
-			u.WriteString(url.QueryEscape("filter=" + k + "=" + v))
+	if opts.Until != "" {
+		query.Set("until", opts.Until)
+	}
+	if len(opts.Filters) > 0 {
+		// One `filters` parameter holding a JSON map, as the Docker API takes
+		// them. Sent as anything else, podman ignores it and streams every
+		// event on the machine.
+		filters, err := json.Marshal(opts.Filters)
+		if err != nil {
+			return fmt.Errorf("podman events: %w", err)
 		}
+		query.Set("filters", string(filters))
 	}
-	req, err := p.newRequest(ctx, http.MethodGet, u.String())
+	path := "/v1.40/events"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	req, err := p.newRequest(ctx, http.MethodGet, path)
 	if err != nil {
 		return err
 	}
@@ -685,6 +599,9 @@ func (p *Podman) Events(ctx context.Context, opts EventOpts, dst chan<- Event) e
 		return fmt.Errorf("podman events %d: %s", resp.StatusCode, string(body))
 	}
 	scanner := bufio.NewScanner(resp.Body)
+	// An event carries every label of its container, and a Compose container
+	// has a dozen; the scanner's default 64 KB line limit is not far off.
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		var ev podmanEvent
 		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
@@ -693,11 +610,7 @@ func (p *Podman) Events(ctx context.Context, opts EventOpts, dst chan<- Event) e
 		if ev.Type != "container" {
 			continue
 		}
-		select {
-		case dst <- Event{Action: ev.Action, Actor: ev.Actor.ID, Time: ev.Time}:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		fn(Event{Action: ev.Action, Actor: ev.Actor.ID, Time: ev.Time, Attributes: ev.Actor.Attributes})
 	}
 	return scanner.Err()
 }
@@ -748,15 +661,18 @@ func dialerFor(path string, isTCP bool) func(ctx context.Context, _, _ string) (
 	}
 }
 
-// client returns an HTTP client whose transport is a podman-aware dialer.
-// Callers must guard `p.socket` itself; the cache is initialised by
-// resolveSocket before any method that reaches here is invoked.
+// client returns the adapter's HTTP client, whose transport dials the
+// resolved socket. Callers resolve the socket first (connect or
+// connectedSocket): the dialer is built from it on first use.
 func (p *Podman) client() *http.Client {
-	return &http.Client{
-		Transport: &http.Transport{
-			DialContext: dialerFor(p.socket, p.socketIsTCP),
-		},
-	}
+	p.clientOnce.Do(func() {
+		p.httpClient.Store(&http.Client{
+			Transport: &http.Transport{
+				DialContext: dialerFor(p.socket, p.socketIsTCP),
+			},
+		})
+	})
+	return p.httpClient.Load()
 }
 
 // connect is a synonym for resolveSocket: it makes sure the socket path

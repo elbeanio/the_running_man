@@ -112,29 +112,11 @@ func TestPodmanFindComposeCommand_MissingBinary(t *testing.T) {
 //
 // These cover the parts of Podman that are pure Go and do not require
 // a live podman socket:
-//   - containerEventFromWire — the slim wire -> ContainerEvent bridge
-//   - podmanMatchState — the line matcher used by WaitServiceLog
-//   - Podman.Close — the idempotent no-op the dispatch relies on
+//   - containerEventFromWire — the wire -> ContainerEvent bridge
+//   - Podman.Close — idempotent, as the dispatch relies on
 //
-// Gated integration tests live in podman_integration_test.go.
-
-// TestContainerEventFromWire_ActionAndID pins the slim shape WatchEvents
-// delivers today: Action + 12-char ContainerID, with ServiceName /
-// Name / Image empty until the wire shape of Event grows. A future commit
-// that adds attribute surface will change this test deliberately; do
-// not "fix" it without first checking the plan to widen Event.
-func TestContainerEventFromWire_ActionAndID(t *testing.T) {
-	raw := Event{
-		Action: "start",
-		Actor:  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Time:   1700000000,
-	}
-	got := (&Podman{}).containerEventFromWire(raw, "proj")
-	want := ContainerEvent{Type: "start", ContainerID: "0123456789ab"}
-	if got != want {
-		t.Errorf("got %+v want %+v", got, want)
-	}
-}
+// Tests against a fake of podman's API are in podman_api_test.go; slower ones,
+// and those against a real podman, are tagged `integration`.
 
 // TestContainerEventFromWire_DieAction ensures actions other than start
 // map through unchanged. Restart / die / stop / kill all funnel into the
@@ -150,58 +132,8 @@ func TestContainerEventFromWire_DieAction(t *testing.T) {
 	}
 }
 
-// TestPodmanMatchState_FeedLines_FindsMarkerAcrossFrames pins the
-// matcher's split-line tolerance. The docker-side lineWriter buffers
-// partial lines and emits them only when the newline arrives; the
-// podman-side WaitServiceLog path uses podmanMatchState for the same
-// guarantee, but the wire comes in fixed-size frames. We feed a marker
-// split across two buffers and expect the matcher to flip.
-func TestPodmanMatchState_FeedLines_FindsMarkerAcrossFrames(t *testing.T) {
-	m := newPodmanLineMatcher("READY")
-	if m.matched() {
-		t.Fatal("matches() already true before any bytes are fed")
-	}
-	m.FeedLines([]byte("hello\npartia"))
-	if m.matched() {
-		t.Fatal("matches() flipped on a partial line that does not yet contain the marker")
-	}
-	m.FeedLines([]byte("l READY line\n"))
-	if !m.matched() {
-		t.Fatal("matches() never flipped despite the marker arriving intact across two buffers")
-	}
-	if err := m.result(); err != nil {
-		t.Errorf("after a match, result() returned %v, want nil", err)
-	}
-}
-
-// TestPodmanMatchState_FeedLines_DoesNotMatch splits a single buffer
-// where the marker is absent and asserts the matcher does not over-fire.
-func TestPodmanMatchState_FeedLines_DoesNotMatch(t *testing.T) {
-	m := newPodmanLineMatcher("READY")
-	m.FeedLines([]byte("never seen, busy waiting\n"))
-	if m.matched() {
-		t.Fatal("matches() flipped on a buffer that does not contain the marker")
-	}
-	if err := m.result(); err == nil {
-		t.Fatal("result() returned nil for an unmatched matcher")
-	}
-}
-
-// TestPodmanMatchState_FeedLines_MatchInFirstChunk covers the
-// fast-path case: the marker is in the first buffer delivered.
-func TestPodmanMatchState_FeedLines_MatchInFirstChunk(t *testing.T) {
-	m := newPodmanLineMatcher("READY")
-	m.FeedLines([]byte("READY\n"))
-	if !m.matched() {
-		t.Fatal("matches() did not flip despite the marker being in the first chunk")
-	}
-}
-
-// TestPodman_Close_Idempotent verifies Close is safe to call twice.
-// The podman adapter holds no resources beyond an http.Client built on
-// demand, so Close is a documented no-op; the test pins it because the
-// dispatch layer in cmd/running-man registers it via defer and a
-// double-call panic would crash startup.
+// TestPodman_Close_Idempotent verifies Close is safe to call twice, and
+// on a Podman that never made a request.
 func TestPodman_Close_Idempotent(t *testing.T) {
 	p := NewPodman()
 	if err := p.Close(); err != nil {
