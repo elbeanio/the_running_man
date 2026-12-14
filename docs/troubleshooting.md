@@ -99,21 +99,16 @@ processes:
 
 ### Environment Variables Not Expanding
 
-**Problem:** `${VAR}` not replaced with environment variable.
+**Problem:** `${VAR}` in a command is empty, or is passed through as written.
 
-**Solutions:**
-```bash
-# Set environment variable
-export PORT=3000
+A command's variables are expanded by the shell that runs it, from the environment
+`running-man` was started in. See
+[Environment Variable Substitution](configuration.md#environment-variable-substitution).
 
-# Verify it's set
-echo $PORT
-
-# Use in config
-processes:
-  - name: app
-    command: python app.py --port ${PORT}
-```
+- **Empty:** the variable is not exported where Running Man was started. `export PORT=3000`
+  before `running-man run`, or give a default: `${PORT:-8000}`.
+- **Passed through as written:** it is inside single quotes, or the `shell:` is one
+  without that syntax (fish has no `${VAR:-default}`).
 
 ## Runtime Issues
 

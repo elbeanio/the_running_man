@@ -335,8 +335,10 @@ docker_compose: docker-compose.yml
 	}
 }
 
+// Running Man expands variables in the values it uses itself. A process's
+// command and args it hands to the shell as written: see
+// TestCommand_ShellVariablesReachTheShell for what the shell makes of them.
 func TestLoadConfig_EnvVarExpansion(t *testing.T) {
-	// Set up environment variables for testing
 	t.Setenv("BUILD_MODE", "development")
 	t.Setenv("PORT", "3000")
 	t.Setenv("SHELL_PATH", "/bin/bash")
@@ -353,7 +355,7 @@ processes:
       - "--port"
       - "${PORT}"
   - name: api
-    command: go run main.go --env $BUILD_MODE  # $VAR syntax also works
+    command: go run main.go --env $BUILD_MODE
 docker_compose: ${COMPOSE_FILE}
 shell: ${SHELL_PATH}
 `
@@ -366,20 +368,6 @@ shell: ${SHELL_PATH}
 		t.Fatalf("LoadConfig failed: %v", err)
 	}
 
-	// Verify environment variable expansion
-	if cfg.Processes[0].Command != "npm run development" {
-		t.Errorf("expected command 'npm run development', got '%s'", cfg.Processes[0].Command)
-	}
-
-	if len(cfg.Processes[0].Args) != 2 || cfg.Processes[0].Args[1] != "3000" {
-		t.Errorf("expected args ['--port', '3000'], got %v", cfg.Processes[0].Args)
-	}
-
-	// $BUILD_MODE should also expand
-	if cfg.Processes[1].Command != "go run main.go --env development" {
-		t.Errorf("expected command 'go run main.go --env development', got '%s'", cfg.Processes[1].Command)
-	}
-
 	if got := cfg.DockerCompose.PrimaryFile(); got != "docker-compose.dev.yml" {
 		t.Errorf("expected docker_compose 'docker-compose.dev.yml', got '%s'", got)
 	}
@@ -387,17 +375,32 @@ shell: ${SHELL_PATH}
 	if cfg.Shell != "/bin/bash" {
 		t.Errorf("expected shell '/bin/bash', got '%s'", cfg.Shell)
 	}
+
+	// Left for the shell.
+	if cfg.Processes[0].Command != "npm run ${BUILD_MODE}" {
+		t.Errorf("expected command 'npm run ${BUILD_MODE}', got '%s'", cfg.Processes[0].Command)
+	}
+
+	if len(cfg.Processes[0].Args) != 2 || cfg.Processes[0].Args[1] != "${PORT}" {
+		t.Errorf("expected args ['--port', '${PORT}'], got %v", cfg.Processes[0].Args)
+	}
+
+	if cfg.Processes[1].Command != "go run main.go --env $BUILD_MODE" {
+		t.Errorf("expected command 'go run main.go --env $BUILD_MODE', got '%s'", cfg.Processes[1].Command)
+	}
 }
 
 func TestLoadConfig_EnvVarExpansion_Undefined(t *testing.T) {
-	// Test with undefined environment variables (should expand to empty string)
+	// Where Running Man does the expanding, an undefined variable becomes the
+	// empty string: here, no shell given, so the default one.
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yml")
 
 	content := `
 processes:
   - name: test
-    command: echo ${UNDEFINED_VAR}
+    command: echo hello
+shell: ${UNDEFINED_VAR}
 `
 	if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
 		t.Fatalf("failed to write test config: %v", err)
@@ -408,54 +411,48 @@ processes:
 		t.Fatalf("LoadConfig failed: %v", err)
 	}
 
-	// Undefined environment variables should expand to empty string
-	if cfg.Processes[0].Command != "echo " {
-		t.Errorf("expected command 'echo ', got '%s'", cfg.Processes[0].Command)
+	if cfg.Shell != "" {
+		t.Errorf("expected shell '', got '%s'", cfg.Shell)
+	}
+	if got := cfg.GetShell(); got != DefaultShell {
+		t.Errorf("expected the default shell '%s', got '%s'", DefaultShell, got)
 	}
 }
 
-// docs/configuration.md documents ${VAR:-default}, with this example. It never
-// worked: os.ExpandEnv read "PORT:-8000" as one variable name, so the command
-// became "python server.py --port " whether PORT was set or not.
+// docs/configuration.md documents ${VAR:-default}. Under os.ExpandEnv it never
+// worked: "DOCKER_COMPOSE_PATH:-./docker-compose.yml" was read as one variable
+// name, and the config did not load. For the same syntax in a command, which
+// the shell expands, see TestCommand_ShellVariablesReachTheShell.
 func TestLoadConfig_EnvVarDefaults(t *testing.T) {
 	content := `
 processes:
   - name: backend
-    command: python server.py --port ${PORT:-8000}
-  - name: frontend
-    command: npm run ${NODE_ENV:-development}
-    args:
-      - "--host=${HOST:-localhost}"
+    command: python server.py
 docker_compose: ${DOCKER_COMPOSE_PATH:-./docker-compose.yml}
 shell: ${RM_TEST_SHELL:-/bin/sh}
 `
 	for _, tc := range []struct {
-		name                    string
-		env                     map[string]string
-		backend, frontend, host string
-		compose, shell          string
+		name           string
+		env            map[string]string
+		compose, shell string
 	}{
 		{
 			name:    "unset uses the default",
-			backend: "python server.py --port 8000", frontend: "npm run development",
-			host: "--host=localhost", compose: "./docker-compose.yml", shell: "/bin/sh",
+			compose: "./docker-compose.yml", shell: "/bin/sh",
 		},
 		{
 			name:    "empty uses the default, as in the shell",
-			env:     map[string]string{"PORT": "", "NODE_ENV": ""},
-			backend: "python server.py --port 8000", frontend: "npm run development",
-			host: "--host=localhost", compose: "./docker-compose.yml", shell: "/bin/sh",
+			env:     map[string]string{"DOCKER_COMPOSE_PATH": "", "RM_TEST_SHELL": ""},
+			compose: "./docker-compose.yml", shell: "/bin/sh",
 		},
 		{
-			name: "set uses the value",
-			env: map[string]string{"PORT": "9001", "NODE_ENV": "production", "HOST": "0.0.0.0",
-				"DOCKER_COMPOSE_PATH": "stack.yml", "RM_TEST_SHELL": "/bin/bash"},
-			backend: "python server.py --port 9001", frontend: "npm run production",
-			host: "--host=0.0.0.0", compose: "stack.yml", shell: "/bin/bash",
+			name:    "set uses the value",
+			env:     map[string]string{"DOCKER_COMPOSE_PATH": "stack.yml", "RM_TEST_SHELL": "/bin/bash"},
+			compose: "stack.yml", shell: "/bin/bash",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, k := range []string{"PORT", "NODE_ENV", "HOST", "DOCKER_COMPOSE_PATH", "RM_TEST_SHELL"} {
+			for _, k := range []string{"DOCKER_COMPOSE_PATH", "RM_TEST_SHELL"} {
 				t.Setenv(k, "") // registers restore
 				os.Unsetenv(k)
 			}
@@ -473,9 +470,6 @@ shell: ${RM_TEST_SHELL:-/bin/sh}
 			}
 
 			for _, c := range []struct{ field, got, want string }{
-				{"backend command", cfg.Processes[0].Command, tc.backend},
-				{"frontend command", cfg.Processes[1].Command, tc.frontend},
-				{"frontend arg", cfg.Processes[1].Args[0], tc.host},
 				{"docker_compose", cfg.DockerCompose.PrimaryFile(), tc.compose},
 				{"shell", cfg.Shell, tc.shell},
 			} {

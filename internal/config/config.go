@@ -433,12 +433,12 @@ func (tc *TracingConfig) IsEnabled() bool {
 }
 
 // expandEnv expands $VAR, ${VAR} and ${VAR:-default} in s, as
-// docs/configuration.md documents. An undefined variable becomes "".
+// docs/configuration.md documents. An undefined variable becomes "". It is
+// for values no shell will see; see expandEnvVars.
 //
 // ${VAR:-default} takes the default when VAR is unset or empty, as the shell
 // does. This used to be os.ExpandEnv, which has no default syntax: it read
-// "PORT:-8000" as the name of a variable, so the documented example
-// `--port ${PORT:-8000}` became `--port ` whether PORT was set or not, and
+// "PORT:-8000" as the name of a variable, so
 // `docker_compose: ${DOCKER_COMPOSE_PATH:-./docker-compose.yml}` stopped the
 // config loading at all.
 func expandEnv(s string) string {
@@ -453,24 +453,23 @@ func expandEnv(s string) string {
 	})
 }
 
-// expandEnvVars expands environment variables in command fields; see
-// expandEnv for the syntax.
+// expandEnvVars expands environment variables in the values Running Man uses
+// itself: the shell's path and the Compose paths and names. See expandEnv for
+// the syntax.
+//
+// A process's command and args are deliberately left alone. The shell that
+// runs them expands them, from the environment the process is started with
+// (cmd.Env in internal/process). They were expanded here as well, first, and
+// that pass turned everything the environment did not define into "": `$1`,
+// `$?`, `$$`, and any variable the command set for itself, so
+// `awk '{print $1}'` reached the shell as `awk '{print }'`.
+//
+// So a config key that defines variables for a process must put them in that
+// environment, not expand them here: the shell cannot see anything else.
 func (c *Config) expandEnvVars() {
-	for i := range c.Processes {
-		// Expand environment variables in command
-		c.Processes[i].Command = expandEnv(c.Processes[i].Command)
-
-		// Also expand in args if they exist
-		for j := range c.Processes[i].Args {
-			c.Processes[i].Args[j] = expandEnv(c.Processes[i].Args[j])
-		}
-	}
-
-	// Expand in shell if specified
 	if c.Shell != "" {
 		c.Shell = expandEnv(c.Shell)
 	}
 
-	// Expand in docker_compose paths and names
 	c.DockerCompose.ExpandEnv()
 }

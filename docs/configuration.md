@@ -494,33 +494,58 @@ set. See [Troubleshooting](troubleshooting.md#the-tui-quit-on-its-own).
 
 ## Environment Variable Substitution
 
-Running Man supports environment variable substitution in configuration values.
+Environment variables can be used in configuration values. Who replaces them depends on
+the value.
 
-### Syntax
-- `${VAR}` - Replace with environment variable `VAR`
-- `${VAR:-default}` - Use `default` if `VAR` is unset or empty, as the shell does
-- `$VAR` - Simple variable expansion (no default)
+### In `command` and `args`: the shell
 
-### Example
+Running Man hands a command to the [shell](#shell-configuration) exactly as written, and
+the shell expands it. A process starts with Running Man's own environment, so everything
+exported where `running-man` was started is there to use.
+
 ```yaml
 processes:
   - name: backend
     command: python server.py --port ${PORT:-8000}
-    # Uses PORT env var, defaults to 8000
+    # Uses PORT, defaults to 8000
 
-  - name: frontend
-    command: npm run ${NODE_ENV:-development}
-    # Uses NODE_ENV, defaults to "development"
-
-docker_compose: ${DOCKER_COMPOSE_PATH:-./docker-compose.yml}
-```
-
-### Using in Shell Commands
-```yaml
-processes:
   - name: app
     command: cd $PROJECT_DIR && python main.py
-    # Uses PROJECT_DIR environment variable
+
+  - name: sizes
+    command: du -sk ./data/* | awk '{print $1}'
+    # $1 is awk's; the single quotes keep the shell away from it
+```
+
+The syntax is therefore the shell's, and so are its rules:
+
+- `$VAR`, `${VAR}` and `${VAR:-default}` work in `/bin/sh`, bash and zsh. An unset
+  variable with no default is the empty string.
+- Nothing inside single quotes is expanded.
+- The shell's own parameters and variables are untouched: `$1`, `$?`, `$$`, a loop's `$f`.
+- fish has no `${VAR:-default}`. With `shell: /usr/bin/fish`, write fish.
+- With [tracing](#opentelemetry-tracing) on, a process's `OTEL_*` variables are the ones
+  Running Man sets, not any it inherited.
+
+`/processes` and the TUI show the command as written, not as expanded.
+
+> **Changed.** Running Man used to expand `command` and `args` itself, before the shell
+> saw them. Anything the environment did not define became an empty string, the shell's
+> own parameters included: `awk '{print $1}'` ran as `awk '{print }'`. If a command relied
+> on a variable inside single quotes being replaced, or uses `${VAR:-default}` under fish,
+> it needs changing.
+
+### In `shell` and `docker_compose`: Running Man
+
+No shell reads these, so Running Man expands them when it loads the file: `shell`, and
+under `docker_compose` the file paths, `project_name` and `env_file`.
+
+- `${VAR}` or `$VAR` - the environment variable `VAR`, or the empty string if it is unset
+- `${VAR:-default}` - `default` if `VAR` is unset or empty
+
+```yaml
+docker_compose: ${DOCKER_COMPOSE_PATH:-./docker-compose.yml}
+shell: ${RM_SHELL:-/bin/sh}
 ```
 
 ## CLI Flags
@@ -710,19 +735,19 @@ processes:
 Running Man uses this precedence order (highest to lowest):
 
 1. **CLI flags** - Direct command-line arguments
-2. **Environment variables** - In configuration file values
-3. **Configuration file** - YAML configuration
-4. **Defaults** - Built-in default values
+2. **Configuration file** - YAML configuration, with any
+   [environment variables](#environment-variable-substitution) in its values
+3. **Defaults** - Built-in default values
 
 ### Example
 ```bash
 # CLI flag overrides config file
 running-man run --compose-start never   # even if config says start: ask
 
-# Environment variable in config
+# Environment variable in a command
 export PORT=3000
 running-man run
-# Config uses ${PORT:-8000} → 3000
+# A command with ${PORT:-8000} is run with 3000
 ```
 
 ## Validation
@@ -764,7 +789,7 @@ watched, and which are not.
 ## Multiple Configuration Files
 
 `--config` takes one file; given twice, the last one wins and nothing is merged. Use
-`${VAR:-default}` in values (see [Environment-Specific Configuration](#environment-specific-configuration))
+`${VAR:-default}` in values (see [Environment Variable Substitution](#environment-variable-substitution))
 to vary one file between environments.
 
 ## Configuration Tips
