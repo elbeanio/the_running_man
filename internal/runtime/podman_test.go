@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -107,16 +106,6 @@ func TestPodmanFindComposeCommand_MissingBinary(t *testing.T) {
 	if _, err := podmanFindComposeCommand(context.Background()); err == nil {
 		t.Fatal("expected an error when neither podman nor podman-compose is on PATH")
 	}
-}
-
-// podmanCLIOnPath reports whether podman is on the test PATH. Used by
-// integration tests (which live in podman_integration_test.go) to skip
-// themselves when running on a host without podman. Unit tests do not
-// need the CLI on PATH; we expose the helper here, the gated tests
-// below in a sibling file.
-func podmanCLIOnPath() bool {
-	_, err := exec.LookPath("podman")
-	return err == nil
 }
 
 // --- Unit tests for the dispatch layer added in this branch. --------------

@@ -368,15 +368,10 @@ type podmanMatchState struct {
 	matches bool
 }
 
-type podmanLineMatcher = podmanMatchState
-
 func newPodmanLineMatcher(text string) *podmanMatchState {
 	return &podmanMatchState{text: text}
 }
 
-// podmanLineMatcher constructor alias: `podmanLineMatcher(text)` returns
-// the same struct as `newPodmanLineMatcher(text)` so callers can use the
-// shorter name in the site.
 func (m *podmanMatchState) matched() bool { return m.matches }
 func (m *podmanMatchState) result() error {
 	if m.matches {

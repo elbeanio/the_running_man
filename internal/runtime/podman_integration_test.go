@@ -13,11 +13,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// podmanCLIOnPath reports whether podman is on the test PATH, so a test
+// that needs the real CLI can skip itself on a host without podman. It
+// lives in this tagged file because only these tests call it: declared
+// in podman_test.go it is unused in an untagged build, which fails lint.
+func podmanCLIOnPath() bool {
+	_, err := exec.LookPath("podman")
+	return err == nil
+}
 
 // setUpPodmanShim writes a shell shim into a temp dir and prepends it
 // to PATH so subsequent Podman construction discovers the supplied
