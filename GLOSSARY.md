@@ -118,9 +118,10 @@ so the developer and the agent are looking at the same run.
   an instance exiting; the buffer outliving a *crashed app* is the point. Spans are not in
   it: see **span storage**.
 - **Retention limits** — collectively, the bounds on what the ring buffer keeps: **max
-  age**, **max entries**, **max bytes**. Configured under `limits:`. Use "retention
-  limits" for the policy and the specific limit name for one of them — never "retention"
-  on its own for either.
+  age**, **max entries**, **max bytes**. Configured by three top-level keys: `retention`
+  (the max age; the key is older than this entry), `max_entries` and `max_bytes`. Use
+  "retention limits" for the policy and the specific limit name for one of them — never
+  "retention" on its own for either.
 - **Max age / max entries / max bytes** — the three retention limits: how old, how many,
   how large. Whichever binds first wins.
 - **Span storage** — where **spans** are held, separately from the ring buffer, under its
@@ -162,34 +163,28 @@ so the developer and the agent are looking at the same run.
   `--runtime` flag. Default is docker; podman is opt-in because podman machines ship without
   dockerd, and Running Man's events and log-stream shapes diverge enough between the two
   that the change is not just a configuration value.
-
-- **Runtime socket** — the Unix-domain socket Running Man opens against. Discovered from
-  `docker context inspect` for Docker and from `podman system info` for podman. Running
-  Man does not configure or share a socket of its own; every byte it sends to a container
-  it watches goes through whatever the active runtime exposes.
-
+- **Runtime socket** — where Running Man reaches the **container runtime**'s API. For
+  Docker, `DOCKER_HOST` or the active `docker context`. For podman, `CONTAINER_HOST`, else
+  what `podman system info` reports, else `podman machine inspect`. Running Man only reads
+  through it -- containers, their logs and their events -- and has no socket of its own
+  for containers.
 - **Compose file** — the `docker-compose.yml` (or `compose.yml`) Running Man reads to
   discover what to watch. File-name conventions, profile gating and project-name rules all
   work the same regardless of the active runtime; only the underlying engine differs.
-
 - **Compose service** — a service defined in the compose file. Used to *find* containers;
   it is not itself a **source**.
-
 - **Profile** — a Compose profile gating a service. A service with no profiles always runs;
   one with profiles runs only when a listed profile is **active**. Running Man expects only
   the services the active profiles would start, and reports the rest as "not watched".
-
 - **Project name** — the Compose project label containers are discovered by. Compose
   defaults it to the compose file's directory name; `docker compose -p` and
   `COMPOSE_PROJECT_NAME` override that, so `project_name` exists to match. A mismatch finds
   no containers at all.
-
 - **Offering to start** — when no containers are running, Running Man offers to run the
   active runtime's compose up (e.g. `docker compose up -d`) with the configured options. It
   is an **offer**, not management: the stack is the developer's, the exact command is shown
   first, and whatever is started is **left running** when Running Man exits. There is
   deliberately no teardown.
-
 - **Container** — a running container from the active **container runtime**. A container
   is a **source**, named by its **container name** (not its compose service name). Running
   Man never starts or stops containers — contrast **managed process**. The same definition

@@ -424,25 +424,20 @@ shell: /bin/zsh
 ### Container Runtime
 
 #### `runtime` (string, optional)
-Which **container runtime** the supervisor connects to when watching the compose
-stack, reading logs and events, and dispatching Compose up (see [Glossary](../GLOSSARY.md)).
+Which **container runtime** Running Man talks to: where it finds the Compose stack's
+containers, reads their logs and events, and whose Compose CLI it offers to start the
+stack with (see [Glossary](../GLOSSARY.md)).
 
-- `docker` (default) — Docker engine. The historical default; works with the
-  Docker daemon exposed on the usual socket paths.
-- `podman` — Podman engine. Available where Docker's daemon is not (a Mac with
-  `podman machine start`, a Linux host with only podman installed).
+- `docker` (default) — the Docker daemon, found through `DOCKER_HOST` or the active
+  `docker context`. Docker Desktop and Colima are both this.
+- `podman` — podman, through its Docker-compatible API. See [Podman](podman.md).
 
 **Example:**
 ```yaml
 runtime: podman
-runtime: docker
 ```
 
-Today, `runtime: podman` is recognised at parse time and shown by `--runtime` on the
-CLI, but the supervisor falls back to Docker with a clear stderr message — the full
-end-to-end podman dispatch lands in a follow-up commit. The setting is forward-compatible:
-declaring `runtime: podman` today does not break a Docker-only workflow, and the
-follow-up commit turns the dispatch on without further config edits.
+Any other value is refused at startup. One instance talks to one runtime.
 
 Override at invocation:
 ```
@@ -577,6 +572,7 @@ Every flag `running-man run` accepts:
 | `--compose-project NAME` | Compose project name | directory name |
 | `--compose-start MODE` | When the stack is down: `ask`, `never`, `always` | `ask` |
 | `--compose-start-timeout DURATION` | How long to wait for containers after starting the stack | `30s` |
+| `--runtime NAME` | Container runtime: `docker` or `podman` | `docker` |
 | `--no-tui` | Run headless (no TUI) | false |
 | `--keep-alive MODE` | After a failure in headless mode: `auto`, `always`, `never` | `auto` |
 | `--tracing` | Enable OpenTelemetry tracing | true |

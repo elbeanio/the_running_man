@@ -64,15 +64,16 @@ Spawns and monitors child processes, capturing their output.
 - Optional restart on crash (`restart_on_crash`)
 - Preserves original command for display
 
-### Docker Integration (`internal/docker`)
+### Container runtimes (`internal/runtime`)
 
-Streams logs from Docker Compose services.
+Streams logs from the containers of Docker Compose services, through Docker or podman.
 
 - Parses docker-compose.yml for service discovery
-- Connects to Docker daemon via API
+- Talks to one container runtime per instance through a `Runtime` interface: the Docker
+  daemon, through the moby client, or podman, through its Docker-compatible REST API
 - Streams container logs in real-time
-- Handles container restarts automatically
-- Demultiplexes Docker's stdout/stderr format
+- Reattaches to a container that restarts, and attaches to one that starts later
+- Demultiplexes the stdout/stderr log format both runtimes use
 
 ### Log Parser (`internal/parser`)
 

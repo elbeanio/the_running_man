@@ -29,10 +29,6 @@ five minutes reasoning about, and unable to say "I recognise that, it is the mig
 
 One copy of the stack. One record of what it did. Visible to everyone working on it.
 
-> **Note:** the Security Scan badge is **expected to be red.** Two advisories in the Docker
-> SDK are reported `Fixed in: N/A`. They are deliberately not suppressed — see
-> [PROJECT.md](PROJECT.md).
-
 ## Install
 
 ```bash
@@ -175,6 +171,7 @@ Full documentation lives here: **[elbeanio.github.io/the_running_man](https://el
 | [API reference](https://elbeanio.github.io/the_running_man/api-reference) | Endpoints, parameters, network exposure |
 | [Agent integration](https://elbeanio.github.io/the_running_man/agent-integration) | The instance marker and the skill |
 | [Tracing](https://elbeanio.github.io/the_running_man/tracing) | OpenTelemetry setup |
+| [Podman](https://elbeanio.github.io/the_running_man/podman) | Watching a Compose stack run by podman instead of Docker |
 | [Architecture](https://elbeanio.github.io/the_running_man/architecture) | How it fits together |
 | [Troubleshooting](https://elbeanio.github.io/the_running_man/troubleshooting) | When something is wrong |
 | [Development](https://elbeanio.github.io/the_running_man/development) | Building and contributing |

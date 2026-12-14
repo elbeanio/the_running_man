@@ -24,6 +24,7 @@ that to both of you over the same API.
 | [API reference](api-reference.md) | Endpoints, parameters, response shapes, [network exposure](api-reference.md#network-exposure) |
 | [Agent integration](agent-integration.md) | The instance marker and the skill |
 | [Tracing](tracing.md) | OpenTelemetry setup and trace/log correlation |
+| [Podman](podman.md) | Watching a Compose stack run by podman instead of Docker |
 | [Architecture](architecture.md) | Components and how data flows between them |
 | [Troubleshooting](troubleshooting.md) | Symptoms, causes, fixes |
 | [Development](development.md) | Building, testing, contributing |
