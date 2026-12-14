@@ -216,7 +216,8 @@ go fmt ./...
 # Run go vet for static analysis
 go vet ./...
 
-# Lint: golangci-lint v2, which runs staticcheck among others (as CI does)
+# Lint: golangci-lint, which runs staticcheck among others. Nothing to install:
+# the Makefile pins the version and builds it on first use. CI runs this target.
 make lint
 ```
 
