@@ -130,7 +130,7 @@ func TestPodman_StartEventNamesItsService(t *testing.T) {
 	w := NewWatcher(p, "proj", []string{"api"}, time.Hour, nil, nil)
 	w.startedAt = func(context.Context, string) (time.Time, error) { return time.Unix(1000, 0), nil }
 	opened := 0
-	w.open = func(Container, time.Time) (stream, error) { opened++; return &fakeStream{}, nil }
+	w.open = func(Container, time.Time, []string) (stream, error) { opened++; return &fakeStream{}, nil }
 	w.onEvent(start)
 	if opened != 1 {
 		t.Errorf("the start event opened %d streams, want 1", opened)

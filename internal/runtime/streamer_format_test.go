@@ -184,3 +184,53 @@ func TestStreamer_ReportsStreamEndAfterTheLastLine(t *testing.T) {
 		}
 	}
 }
+
+// A stream that takes over from this one replays from the last line this one
+// delivered, so the stream has to know when that was by the runtime's clock,
+// and which lines carried that time: one write of several lines gives them all
+// the same one. A line with no timestamp is stamped on arrival, which says
+// nothing about where the log had got to and must not move it.
+func TestStreamer_DeliveredIsTheLastTimestampAndItsLines(t *testing.T) {
+	r := &recorder{}
+	s := newTestStreamer(r)
+	if at, _ := s.Delivered(); !at.IsZero() {
+		t.Errorf("Delivered before any line = %v, want the zero time", at)
+	}
+	s.consume(strings.NewReader(
+		"2026-10-04T12:00:01.5Z first\n"+
+			"2026-10-04T12:00:02.123456Z second\n"+
+			"2026-10-04T12:00:02.123456Z third\n"+
+			"a line with no timestamp\n"), true)
+
+	at, lines := s.Delivered()
+	if want := time.Date(2026, 10, 4, 12, 0, 2, 123456000, time.UTC); !at.Equal(want) {
+		t.Errorf("Delivered at %v, want %v", at, want)
+	}
+	if !slices.Equal(lines, []string{"second", "third"}) {
+		t.Errorf("Delivered lines %q, want the two carrying the last timestamp", lines)
+	}
+}
+
+// The lines the previous stream delivered are dropped when the replay brings
+// them back, once each and only at that timestamp. Everything else is kept:
+// the line that was written at the same instant and not delivered, and a later
+// line that happens to say the same thing.
+func TestStreamer_SkipsWhatWasDeliveredAlready(t *testing.T) {
+	r := &recorder{}
+	s := newTestStreamer(r)
+	s.SkipDelivered(time.Date(2026, 10, 4, 12, 0, 2, 123456000, time.UTC), []string{"tick", "tick"})
+	s.consume(strings.NewReader(
+		"2026-10-04T12:00:02.123456Z tick\n"+
+			"2026-10-04T12:00:02.123456Z tick\n"+
+			"2026-10-04T12:00:02.123456Z tick\n"+
+			"2026-10-04T12:00:02.123456Z tock\n"+
+			"2026-10-04T12:00:03Z tick\n"), true)
+
+	var got []string
+	for _, l := range r.lines {
+		got = append(got, l.line)
+	}
+	if want := []string{"tick", "tock", "tick"}; !slices.Equal(got, want) {
+		t.Errorf("delivered %q, want %q", got, want)
+	}
+}

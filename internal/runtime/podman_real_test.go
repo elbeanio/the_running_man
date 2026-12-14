@@ -18,7 +18,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -157,5 +159,71 @@ func TestRealPodman_ContainerLifecycle(t *testing.T) {
 	podmanCLI(t, "stop", "-t", "0", name)
 	if cs := discover(); len(cs) != 0 {
 		t.Errorf("a stopped container was discovered: %+v", cs)
+	}
+}
+
+// The bug: podman's log stream carries on from one run of a container into
+// the next, where Docker's ends, so the watcher's reattach after a restart
+// delivered the new run's first lines a second time. Seen live: `run started`
+// and `tick 1` twice, then single lines.
+func TestRealPodman_RestartIsCapturedOnce(t *testing.T) {
+	p := realPodman(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	project := fmt.Sprintf("rmonce%d", os.Getpid())
+	// Each run says so in every line, so a line is unique across runs.
+	name := runLabelled(t, project, "ticker",
+		`run=$(date +%s%N); i=0; while true; do i=$((i+1)); echo "run $run line $i"; sleep 0.2; done`)
+
+	var mu sync.Mutex
+	seen := map[string]int{}
+	runs := map[string][]int{} // run -> the line numbers captured, in order
+	w := NewWatcher(p, project, []string{"ticker"}, time.Hour, func(_ string, line string, _ time.Time, _ bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen[line]++
+		if f := strings.Fields(line); len(f) == 4 {
+			n, _ := strconv.Atoi(f[3])
+			runs[f[1]] = append(runs[f[1]], n)
+		}
+	}, nil)
+	discover := func() ([]Container, error) {
+		return p.DiscoverContainersInProject(ctx, project, []string{"ticker"})
+	}
+	cs, err := discover()
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("discover: %v, %+v", err, cs)
+	}
+	if err := w.Attach(cs[0]); err != nil {
+		t.Fatal(err)
+	}
+	w.Watch(discover)
+
+	time.Sleep(time.Second)
+	podmanCLI(t, "restart", "-t", "0", name)
+	time.Sleep(2 * time.Second)
+	w.Stop()
+	w.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(runs) != 2 {
+		t.Fatalf("captured lines from %d run(s), want 2: before and after the restart", len(runs))
+	}
+	for line, n := range seen {
+		if n != 1 {
+			t.Errorf("captured %d times: %q", n, line)
+		}
+	}
+	// And nothing dropped in avoiding that: each run's lines from its first,
+	// with no gap.
+	for run, lines := range runs {
+		for i, n := range lines {
+			if n != i+1 {
+				t.Errorf("run %s: captured lines %v, want 1 onwards with none missing", run, lines)
+				break
+			}
+		}
 	}
 }

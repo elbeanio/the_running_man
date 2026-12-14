@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,15 @@ type ContainerStreamer struct {
 
 	// quiet stops lines being echoed to the terminal; see Quiet.
 	quiet bool
+
+	// What this stream last delivered, for a stream that takes over from it,
+	// and what to drop because the stream it took over from delivered it. See
+	// Delivered and SkipDelivered.
+	deliveredMu sync.Mutex
+	lastAt      time.Time
+	lastLines   []string
+	skipAt      time.Time
+	skip        []string
 }
 
 // NewContainerStreamer creates a new streamer for the given container.
@@ -191,7 +201,10 @@ func (s *ContainerStreamer) consume(stream io.Reader, tty bool) {
 // emit passes one line to the handler, taking its time from the timestamp
 // Docker prefixed it with.
 func (s *ContainerStreamer) emit(line string, isStderr bool) {
-	at, text := splitDockerTimestamp(line)
+	at, text, stamped := splitDockerTimestamp(line)
+	if stamped && !s.deliver(at, text) {
+		return
+	}
 
 	// Pass-through to terminal with container name prefix. Suppressed by
 	// termout while the TUI owns the screen.
@@ -211,14 +224,14 @@ func (s *ContainerStreamer) emit(line string, isStderr bool) {
 // splitDockerTimestamp separates the RFC3339Nano timestamp Docker prefixes to
 // each line when Timestamps is requested. A line without one -- or with a
 // prefix that does not parse -- is returned whole and stamped on arrival rather
-// than mangled.
-func splitDockerTimestamp(line string) (time.Time, string) {
+// than mangled; stamped reports which, the runtime's time or the arrival.
+func splitDockerTimestamp(line string) (at time.Time, text string, stamped bool) {
 	if i := strings.IndexByte(line, ' '); i > 0 {
 		if at, err := time.Parse(time.RFC3339Nano, line[:i]); err == nil {
-			return at, line[i+1:]
+			return at, line[i+1:], true
 		}
 	}
-	return time.Now(), line
+	return time.Now(), line, false
 }
 
 // lineWriter turns a byte stream into lines, holding a partial line until the
@@ -257,6 +270,50 @@ func (w *lineWriter) flush() {
 		w.emit(string(w.buf))
 		w.buf = nil
 	}
+}
+
+// deliver records a line carrying the runtime's timestamp, and reports whether
+// to pass it on: false for a line the previous stream delivered already.
+func (s *ContainerStreamer) deliver(at time.Time, text string) bool {
+	s.deliveredMu.Lock()
+	defer s.deliveredMu.Unlock()
+
+	if at.Equal(s.skipAt) {
+		if i := slices.Index(s.skip, text); i >= 0 {
+			// One for one: a line written twice at the same instant, and
+			// delivered once, is still owed once.
+			s.skip = slices.Delete(s.skip, i, i+1)
+			return false
+		}
+	}
+	if !at.Equal(s.lastAt) {
+		s.lastAt, s.lastLines = at, nil
+	}
+	s.lastLines = append(s.lastLines, text)
+	return true
+}
+
+// Delivered returns the runtime's timestamp on the last line this stream
+// delivered, and every line it delivered carrying that timestamp -- one write
+// of several lines gives them all the same one. The zero time if it delivered
+// no line that carried a timestamp. Call it after Wait: until then another
+// line may still arrive.
+func (s *ContainerStreamer) Delivered() (time.Time, []string) {
+	s.deliveredMu.Lock()
+	defer s.deliveredMu.Unlock()
+	return s.lastAt, slices.Clone(s.lastLines)
+}
+
+// SkipDelivered makes this stream drop the given lines if they arrive carrying
+// the timestamp at: lines the stream it takes over from delivered already,
+// which a replay from at will bring back. It must be called before Start.
+//
+// Replaying from just after at instead would be simpler, and is not possible:
+// podman prints a line's time to the microsecond and filters on a finer one,
+// so no time after at can be named that is known to exclude the line. And a
+// later time could exclude a line that was never delivered.
+func (s *ContainerStreamer) SkipDelivered(at time.Time, lines []string) {
+	s.skipAt, s.skip = at, slices.Clone(lines)
 }
 
 // Stop stops streaming logs

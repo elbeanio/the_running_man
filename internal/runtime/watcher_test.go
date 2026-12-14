@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,18 @@ type fakeStream struct {
 	mu      sync.Mutex
 	from    time.Time
 	stopped bool
+	waited  bool
+
+	// skipped is what the watcher told this stream the previous one had
+	// delivered already.
+	skipped []string
+
+	// lastLine and lastLines are what Delivered reports once the stream has
+	// been waited for; before that it reports earlyLine, as a stream still
+	// delivering would.
+	lastLine  time.Time
+	lastLines []string
+	earlyLine time.Time
 }
 
 func (f *fakeStream) Stop() error {
@@ -21,7 +34,21 @@ func (f *fakeStream) Stop() error {
 	return nil
 }
 
-func (f *fakeStream) Wait() error { return nil }
+func (f *fakeStream) Wait() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waited = true
+	return nil
+}
+
+func (f *fakeStream) Delivered() (time.Time, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.waited {
+		return f.lastLine, f.lastLines
+	}
+	return f.earlyLine, nil
+}
 
 func (f *fakeStream) wasStopped() bool {
 	f.mu.Lock()
@@ -50,10 +77,10 @@ func newTestWatcher() (*Watcher, *fakeDaemon) {
 		defer d.mu.Unlock()
 		return d.startedAt[id], nil
 	}
-	w.open = func(c Container, from time.Time) (stream, error) {
+	w.open = func(c Container, from time.Time, delivered []string) (stream, error) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		s := &fakeStream{from: from}
+		s := &fakeStream{from: from, skipped: delivered}
 		d.streams = append(d.streams, s)
 		return s, nil
 	}
@@ -108,6 +135,68 @@ func TestWatcher_RestartIsReattachedFromItsStart(t *testing.T) {
 	}
 	if !d.streams[0].wasStopped() {
 		t.Error("the previous run's stream was not stopped")
+	}
+}
+
+// The bug: podman's log stream does not end when the container stops. It
+// carries on into the next run, so by the time the start event arrives it has
+// already delivered the new run's first lines -- and reattaching from the
+// run's start delivered them again. The reattach replays from the last line
+// the previous stream delivered, and is told what was delivered at that
+// instant so as to drop it. Both are read once the previous stream has
+// finished: it can still be delivering until then.
+func TestWatcher_ReattachSkipsWhatTheSurvivingStreamDelivered(t *testing.T) {
+	w, d := newTestWatcher()
+	d.setStarted(api.ID, time.Now().Add(-10*time.Minute))
+	if err := w.Attach(api); err != nil {
+		t.Fatal(err)
+	}
+
+	second := time.Now().Add(-time.Second)
+	last := second.Add(50 * time.Millisecond)
+	d.streams[0].earlyLine = second.Add(10 * time.Millisecond)
+	d.streams[0].lastLine = last
+	d.streams[0].lastLines = []string{"tick 1", "tick 2"}
+	d.setStarted(api.ID, second)
+	if err := w.Attach(api); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(d.streams) != 2 {
+		t.Fatalf("a restarted container opened %d streams in total, want 2", len(d.streams))
+	}
+	if !d.streams[0].wasStopped() {
+		t.Error("the previous run's stream was not stopped")
+	}
+	if got := d.streams[1].from; !got.Equal(last) {
+		t.Errorf("reattach replayed from %v after the run's start, want %v: the last line already delivered",
+			got.Sub(second), last.Sub(second))
+	}
+	if got := d.streams[1].skipped; !slices.Equal(got, []string{"tick 1", "tick 2"}) {
+		t.Errorf("reattach was told to drop %q, want the lines delivered at that instant", got)
+	}
+}
+
+// On Docker the previous stream ended when the container stopped, before the
+// new run started, so there is nothing to drop and the replay is from the
+// run's start, as it always was.
+func TestWatcher_ReattachAfterAStreamThatEndedReplaysTheWholeRun(t *testing.T) {
+	w, d := newTestWatcher()
+	first := time.Now().Add(-10 * time.Minute)
+	d.setStarted(api.ID, first)
+	_ = w.Attach(api)
+
+	second := time.Now().Add(-time.Second)
+	d.streams[0].lastLine = second.Add(-5 * time.Second) // the old run's last line
+	d.streams[0].lastLines = []string{"shutting down"}
+	d.setStarted(api.ID, second)
+	_ = w.Attach(api)
+
+	if got := d.streams[1].from; !got.Equal(second) {
+		t.Errorf("reattach replayed from %v, want the new run's start %v", got, second)
+	}
+	if got := d.streams[1].skipped; len(got) != 0 {
+		t.Errorf("reattach was told to drop %q, want nothing", got)
 	}
 }
 
@@ -220,7 +309,7 @@ func TestWatcher_DefaultStartedAtTellsRunsApart(t *testing.T) {
 	rt := &startedRuntime{}
 	w := NewWatcher(rt, "proj", []string{"api"}, time.Hour, nil, nil)
 	var streams []*fakeStream
-	w.open = func(_ Container, from time.Time) (stream, error) {
+	w.open = func(_ Container, from time.Time, _ []string) (stream, error) {
 		s := &fakeStream{from: from}
 		streams = append(streams, s)
 		return s, nil
