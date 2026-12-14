@@ -1,6 +1,7 @@
-package docker
+package runtime
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func (d *fakeDaemon) setStarted(id string, at time.Time) {
 func newTestWatcher() (*Watcher, *fakeDaemon) {
 	d := &fakeDaemon{startedAt: map[string]time.Time{}}
 	w := NewWatcher(nil, "proj", []string{"api"}, time.Hour, nil, nil)
-	w.startedAt = func(id string) (time.Time, error) {
+	w.startedAt = func(ctx context.Context, id string) (time.Time, error) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		return d.startedAt[id], nil
@@ -188,5 +189,78 @@ func TestWatcher_SourcesForService(t *testing.T) {
 	}
 	if got := w.SourcesFor("nope"); len(got) != 0 {
 		t.Errorf("SourcesFor(nope) = %v", got)
+	}
+}
+
+// startedRuntime is a Runtime whose only working call is Inspect, reporting a
+// start time the test moves.
+type startedRuntime struct {
+	Runtime
+	mu        sync.Mutex
+	startedAt time.Time
+}
+
+func (r *startedRuntime) Inspect(context.Context, string) (Container, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return Container{ID: api.ID, State: "running", StartedAt: r.startedAt}, nil
+}
+
+func (r *startedRuntime) setStarted(at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.startedAt = at
+}
+
+// The tests above stand in for startedAt, so none of them notices what
+// NewWatcher wires up. It once reported the zero time for every container:
+// each run then looked like the one already being streamed, a restart was
+// never reattached, and everything the container wrote afterwards was lost.
+func TestWatcher_DefaultStartedAtTellsRunsApart(t *testing.T) {
+	rt := &startedRuntime{}
+	w := NewWatcher(rt, "proj", []string{"api"}, time.Hour, nil, nil)
+	var streams []*fakeStream
+	w.open = func(_ Container, from time.Time) (stream, error) {
+		s := &fakeStream{from: from}
+		streams = append(streams, s)
+		return s, nil
+	}
+
+	rt.setStarted(time.Now().Add(-10 * time.Minute))
+	if err := w.Attach(api); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Attach(api); err != nil {
+		t.Fatal(err)
+	}
+	if len(streams) != 1 {
+		t.Fatalf("one run opened %d streams, want 1", len(streams))
+	}
+
+	second := time.Now().Add(-time.Second)
+	rt.setStarted(second)
+	if err := w.Attach(api); err != nil {
+		t.Fatal(err)
+	}
+	if len(streams) != 2 {
+		t.Fatalf("a restarted container opened %d streams in total, want 2", len(streams))
+	}
+	if !streams[1].from.Equal(second) {
+		t.Errorf("reattach replayed from %v, want the new run's start %v", streams[1].from, second)
+	}
+}
+
+// An unreadable start time must not pass as the zero time, which every other
+// run would then share.
+func TestParseStartedAt(t *testing.T) {
+	at, err := parseStartedAt("2026-12-14T09:30:00.123456789Z")
+	if err != nil || at.UnixNano() != time.Date(2026, 12, 14, 9, 30, 0, 123456789, time.UTC).UnixNano() {
+		t.Errorf("parseStartedAt(RFC 3339) = %v, %v", at, err)
+	}
+	if at, err := parseStartedAt(""); err != nil || !at.IsZero() {
+		t.Errorf("parseStartedAt(empty) = %v, %v; want the zero time", at, err)
+	}
+	if _, err := parseStartedAt("yesterday"); err == nil {
+		t.Error("parseStartedAt accepted a time it cannot read")
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"io"
 	"os"
@@ -8,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/elbeanio/the_running_man/internal/config"
-	"github.com/elbeanio/the_running_man/internal/docker"
+	"github.com/elbeanio/the_running_man/internal/runtime"
 )
 
 // Starting containers is a consequential thing to do to someone's machine, so
@@ -110,7 +111,7 @@ func TestTracingRequested(t *testing.T) {
 // them as missing would ask to start the stack on every run.
 func TestMissingServices(t *testing.T) {
 	expected := []string{"db", "db-migrate", "denodo", "keycloak", "vault-setup"}
-	running := []docker.Container{{ServiceName: "denodo"}}
+	running := []runtime.Container{{ServiceName: "denodo"}}
 	completed := map[string]bool{"db-migrate": true}
 
 	got := missingServices(expected, running, completed)
@@ -119,7 +120,7 @@ func TestMissingServices(t *testing.T) {
 		t.Errorf("missing = %v, want %v", got, want)
 	}
 
-	if got := missingServices([]string{"db"}, []docker.Container{{ServiceName: "db"}}, nil); len(got) != 0 {
+	if got := missingServices([]string{"db"}, []runtime.Container{{ServiceName: "db"}}, nil); len(got) != 0 {
 		t.Errorf("nothing should be missing: %v", got)
 	}
 }
@@ -161,4 +162,45 @@ func captureStdout(t *testing.T, fn func()) string {
 	w.Close()
 	os.Stdout = saved
 	return <-done
+}
+
+// The compose CLI must be resolved through the session's runtime, not the
+// global resolver. offerToStartCompose/offerToStartMissing used to call
+// runtime.FindComposeCommand, which prefers docker compose regardless of
+// --runtime: on a podman machine that resolves docker (the binary exists) and
+// then fails with no docker daemon. The stub below stands in for the
+// Podman-backed runtime and proves the dispatch follows it.
+type stubComposeRuntime struct {
+	runtime.Runtime // embeds the interface; only FindCommand is called
+	cmd             runtime.ComposeCommand
+}
+
+func (s stubComposeRuntime) FindCommand(ctx context.Context) (runtime.ComposeCommand, error) {
+	return s.cmd, nil
+}
+
+func TestComposeDispatchFollowsRuntime(t *testing.T) {
+	// What the podman side resolves (internal/runtime/podman.go):
+	// the podman binary with the v2 plugin shape.
+	podman := stubComposeRuntime{cmd: runtime.ComposeCommand{
+		Name: "/opt/homebrew/bin/podman",
+		Base: []string{"compose"},
+	}}
+
+	got, err := composeCommandForRuntime(context.Background(), podman)
+	if err != nil {
+		t.Fatalf("composeCommandForRuntime: %v", err)
+	}
+	if got.Name != podman.cmd.Name {
+		t.Errorf("compose command name = %q, want %q (the runtime's own CLI)", got.Name, podman.cmd.Name)
+	}
+	if strings.Join(got.Base, " ") != "compose" {
+		t.Errorf("compose command base = %v, want [compose]", got.Base)
+	}
+
+	// And the rendered offer names the podman CLI, not docker.
+	display := runtime.DisplayCommand(got, runtime.ComposeOptions{})
+	if !strings.HasPrefix(display, "/opt/homebrew/bin/podman compose") {
+		t.Errorf("displayed command = %q, want it to start with the podman CLI", display)
+	}
 }
