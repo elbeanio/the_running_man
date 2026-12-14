@@ -68,10 +68,19 @@ fmt:
 	@echo "Formatting code..."
 	@go fmt ./...
 
-# Run linter
+# Run linter.
+#
+# The version is pinned here and nowhere else: CI runs this target. `go run`
+# builds exactly that version on first use and takes it from the build cache
+# after, so nothing has to be installed, and whatever golangci-lint is on PATH
+# is ignored -- one older than v2 cannot read a Go 1.27 module at all.
+#
+# This was `golangci-lint run || echo "golangci-lint not installed, skipping"`,
+# which exited 0 whatever happened: no binary, the wrong binary, or findings.
+GOLANGCI_LINT_VERSION ?= v2.14.0
 lint:
-	@echo "Running linter..."
-	@golangci-lint run || echo "golangci-lint not installed, skipping"
+	@echo "Running linter (golangci-lint $(GOLANGCI_LINT_VERSION))..."
+	@go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run --timeout 5m
 
 # Link the skill into an agent's skills directory.
 #
