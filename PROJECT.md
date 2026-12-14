@@ -105,21 +105,22 @@ cmd/running-man/        CLI entry point (run, tui, version, help) and the TUI
 internal/process/       Process spawning, output capture, restart, recurring processes
 internal/parser/        Log format detection (Python tracebacks, JSON, plain text)
 internal/storage/       Ring buffer
-internal/docker/        Docker Compose integration
+internal/runtime/       Container runtimes (Docker, podman) and Docker Compose integration
 internal/tracing/       OTLP receiver
 internal/api/           REST query endpoints
 internal/config/        YAML config and auto-discovery
 ```
 
-Capture sources (processes, Docker containers, OTLP log records) land in the ring buffer;
+Capture sources (processes, containers, OTLP log records) land in the ring buffer;
 OTLP spans land in span storage, which is also written to disk. The REST API and the TUI
 are both readers of the two.
 
 **The REST API is the agent-facing interface.** It is self-describing: `/` lists the
-endpoints and `/docs` serves OpenAPI. `/logs` takes `since`, `level`, `source`,
+endpoints and `/openapi.yaml` serves OpenAPI. `/logs` takes `since`, `level`, `source`,
 `contains`, `exclude`, `limit`; there are also `/errors`, `/health`, `/processes`,
 `/processes/{name}`, `/processes/{name}/restart`, `/processes/stop-all`, `/traces` with
-filters, and `/traces/{id}/logs`. Default port 9000; OTLP on 4318.
+filters, and `/traces/{id}/logs`. It is served on a Unix socket in the project
+(`.running-man/api.sock`), not on a TCP port; the OTLP receiver is on 4318.
 
 Docker Compose support and the OTLP receiver both stay. OTLP has been less useful than
 hoped, but some projects talk to OTLP servers when configured, so being able to develop

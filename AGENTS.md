@@ -8,7 +8,9 @@ non-goals. Then [`GLOSSARY.md`](GLOSSARY.md) for the locked vocabulary.
 **Check whether it is already running:**
 
 ```bash
-cat .running-man/instance.json 2>/dev/null && curl -s http://localhost:9000/processes
+cat .running-man/instance.json 2>/dev/null
+SOCK=$(sed -n 's/.*"socket": "\(.*\)",*/\1/p' .running-man/instance.json 2>/dev/null)
+[ -n "$SOCK" ] && curl -s --unix-socket "$SOCK" http://localhost/processes
 ```
 
 If that file exists, a Running Man instance is supervising this project and the dev
@@ -16,7 +18,8 @@ servers are probably already up. Use them rather than starting a second copy —
 copy collides on the port or silently binds a different one, and its output is invisible
 to the developer watching the project.
 
-The file lists the API URL, every configured process, and ready-to-run `curl` hints.
+The file lists the API socket, every configured process, and ready-to-run `curl` hints.
+The API is a Unix socket, not a TCP port: take its path from the file.
 Full guidance is in `skills/running-man/SKILL.md`.
 
 ### Vocabulary

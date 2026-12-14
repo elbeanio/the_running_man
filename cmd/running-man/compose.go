@@ -21,7 +21,7 @@ import (
 // after. That one rule is what keeps this simple -- there is no ownership
 // question to answer, and no surprise when you quit.
 
-// composeCommandForRuntime resolves the compose CLI through the session's
+// composeCommandForRuntime resolves the compose CLI through the instance's
 // runtime. Lifted out of the offer functions so the dispatch is testable in
 // isolation -- and so both offer paths dispatch the same way.
 func composeCommandForRuntime(ctx context.Context, rt runtime.Runtime) (runtime.ComposeCommand, error) {
@@ -31,8 +31,8 @@ func composeCommandForRuntime(ctx context.Context, rt runtime.Runtime) (runtime.
 // offerToStartCompose is called when no containers were found. Depending on the
 // configured mode it starts the stack, offers to, or declines to.
 //
-// rt is the supervisor's resolved runtime: the compose CLI must come from the
-// SAME runtime the rest of the session talks to. This used to call the global
+// rt is the instance's resolved runtime: the compose CLI must come from the
+// SAME runtime the rest of the instance talks to. This used to call the global
 // runtime.FindComposeCommand, which prefers docker compose regardless of the
 // --runtime setting -- on a podman machine that resolves docker (the binary is
 // installed) and then fails with "no docker daemon at /var/run/docker.sock".
@@ -205,7 +205,7 @@ func missingServices(expected []string, running []runtime.Container, completed m
 // Failing to start them is reported, not fatal: part of the stack was running
 // before, and is still worth watching.
 // offerToStartMissing dispatches through rt for the same reason as
-// offerToStartCompose: the missing services must be started by the session's
+// offerToStartCompose: the missing services must be started by the instance's
 // runtime, not by whichever CLI the global resolver happens to prefer.
 func offerToStartMissing(
 	ctx context.Context,

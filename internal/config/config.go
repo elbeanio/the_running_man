@@ -37,9 +37,7 @@ const (
 	DefaultMaxSpanBytes = 256 * 1024 * 1024 // 256MB
 
 	// Container runtime selection. Only docker and podman are recognised;
-	// podman is opt-in and reported but does not yet drive the supervisor
-	// (the wiring lands together with the docker-side interface
-	// satisfaction in a follow-up commit).
+	// docker is the default and podman is opt-in.
 	RuntimeDocker  = "docker"
 	RuntimePodman  = "podman"
 	RuntimeDefault = RuntimeDocker
@@ -90,11 +88,8 @@ type Config struct {
 	// Tracing configuration
 	Tracing TracingConfig `yaml:"tracing,omitempty"`
 
-	// Runtime selects which container engine connects to logs, events, and
-	// the compose CLI. Today the supervisor is docker-only end-to-end; the
-	// value here is read at startup so the wire-up is forward-compatible
-	// with the follow-up commit that switches the docker-side calls through
-	// the runtime interface.
+	// Runtime selects the container runtime: where containers, their logs
+	// and their events are read from, and whose Compose CLI is offered.
 	// Default: docker
 	Runtime string `yaml:"runtime,omitempty"`
 }
@@ -254,7 +249,7 @@ func (c *Config) Validate() error {
 
 	// Validate container runtime selection. Empty is allowed (defaults to
 	// docker); anything other than docker or podman is rejected so a typo
-	// does not silently bring up the wrong kind of supervisor.
+	// does not silently select the wrong runtime.
 	if !IsRuntimeValid(c.Runtime) {
 		return fmt.Errorf("runtime: must be %q or %q, got %q",
 			RuntimeDocker, RuntimePodman, c.Runtime)
@@ -333,10 +328,7 @@ func (c *Config) GetShell() string {
 }
 
 // GetRuntime returns the configured container runtime, defaulting to
-// docker when none is set. Today this value is read at startup only;
-// the supervisor itself is still docker-side end-to-end. The field
-// exists so the user can declare their intent in running-man.yml and
-// see what the supervisor will do when the switch lands.
+// docker when none is set. The --runtime flag overrides it.
 func (c *Config) GetRuntime() string {
 	if c.Runtime == "" {
 		return RuntimeDefault

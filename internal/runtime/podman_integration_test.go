@@ -70,8 +70,8 @@ func TestPodman_Endpoint_RealSocket(t *testing.T) {
 // httptest unix server that answers 200 OK on /_ping, and surfaces
 // errors when the path is wrong or the status is not 2xx.
 //
-// Ping is the first call the supervisor makes before allocating
-// resources; a regression here means the supervisor mistakes an
+// Ping is the first call Running Man makes before allocating
+// resources; a regression here means Running Man mistakes an
 // unavailable runtime for a Misconfigured yaml.
 func TestPodman_Ping_FakeServer(t *testing.T) {
 	var hits int32
@@ -99,8 +99,8 @@ func TestPodman_Ping_FakeServer(t *testing.T) {
 }
 
 // TestPodman_Ping_404SurfacesAsError asserts a non-2xx response is
-// surfaced to the caller. We want Ping to fail closed so the
-// supervisor refuses to start, not to silently treat an HTTP 4xx as
+// surfaced to the caller. We want Ping to fail closed so Running Man
+// refuses to start, not to silently treat an HTTP 4xx as
 // "running".
 func TestPodman_Ping_404SurfacesAsError(t *testing.T) {
 	srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +156,7 @@ func TestPodman_ListAndInspect_AgainstFakeserver(t *testing.T) {
 	}
 }
 
-// TestPodman_DiscoverInProject_FakeServer asserts the supervisor's
+// TestPodman_DiscoverInProject_FakeServer asserts Running Man's
 // project-filter helper against a fake server with three containers
 // in two projects. Only containers whose ProjectName == project AND
 // whose ServiceName is in the wanted list should be returned.
@@ -209,12 +209,12 @@ func TestPodman_DiscoverInProject_FakeServer(t *testing.T) {
 // container is inspected to read its exit code, and only the
 // State=exited + ExitCode=0 rows are reported as done.
 //
-// This is the supervisor's "find one-shot services" path: a
+// This is Running Man's "find one-shot services" path: a
 // migration job that ran successfully should not be reported as
 // missing in the next round of discovery.
 //
-// Compose labels are mirrored into the inspect response because the
-// supervisor reads ServiceName from the inspect response (not from
+// Compose labels are mirrored into the inspect response because
+// Running Man reads ServiceName from the inspect response (not from
 // the list summary) when filling the done map; without them every
 // candidate is rejected.
 func TestPodman_CompletedServices_FakeServer(t *testing.T) {
@@ -365,7 +365,7 @@ func TestPodman_WaitServiceLog_FakeServer(t *testing.T) {
 // method does not hang on a stream that never contains the marker
 // and surfaces an error to the caller when ctx times out.
 //
-// Podman-side framing keeps emitting frames here; the supervisor sees
+// Podman-side framing keeps emitting frames here; Running Man sees
 // an internal deadline. Today the implementation returns
 // fmt.Errorf("podman waitlog: timeout..."). Pin the error shape.
 func TestPodman_WaitServiceLog_NoMatchSurfacesAsError(t *testing.T) {
@@ -430,7 +430,7 @@ func TestPodman_Logs_FollowStream(t *testing.T) {
 	}
 }
 
-// sent1-1sd: WaitServiceHealthy on the podman adapter. The fake server
+// WaitServiceHealthy on the podman adapter. The fake server
 // serves the compose-labelled list plus per-container inspect with a
 // State.Health block; the tests pin the same contract as the docker
 // side: all-running-containers-healthy passes, anything else keeps
@@ -559,7 +559,7 @@ func TestPodman_WaitServiceHealthy_FakeServer(t *testing.T) {
 	})
 }
 
-// sent1-53u: resolution-level tests. A discriminating shim stands in for
+// Resolution-level tests. A discriminating shim stands in for
 // the podman CLI: `system info` reports an unreachable in-VM-style path,
 // `machine inspect` reports the real (fake-server) host-side socket --
 // the macOS gvproxy shape the fallback exists for.
