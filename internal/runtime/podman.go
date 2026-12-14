@@ -223,15 +223,51 @@ func (p *Podman) CompletedServices(ctx context.Context, project string) (map[str
 	return done, nil
 }
 
-// WaitServiceHealthy is unsupported on podman today. The
-// com.docker.compose.service label is a docker convention; podman
-// containers do not always carry it, and even when they do, podman does
-// not expose the daemon-level aggregated health status that
-// Docker's `/containers/{id}/json` reports. Returning an error here
-// keeps the supervisor explicit: a process that depends on a podman
-// container's health must declare its own `healthcheck:` block instead.
+// WaitServiceHealthy passes once every running container of the service
+// reports healthy: the service's Compose healthcheck, run by Podman.
+//
+// The docker-side convention holds: podman-compose (and
+// podman-compose-via-docker-cli-plugin) write the
+// com.docker.compose.project / com.docker.compose.service labels, so
+// service discovery matches the docker side exactly
+// (DiscoverContainersInProject). Health status comes from
+// /v1.40/containers/{id}/json -> State.Health.Status, which podman DOES
+// expose per container. Same contract as the docker side
+// (internal/runtime/readiness.go): every running container healthy
+// passes; anything else -- still starting, unhealthy, or no
+// healthcheck at all -- keeps polling until the context ends, so a
+// container converging on healthy is waited for and a service without
+// a healthcheck fails at the caller's deadline.
 func (p *Podman) WaitServiceHealthy(ctx context.Context, project string, service string) error {
-	return fmt.Errorf("podman: WaitServiceHealthy not supported for service %q (project %q); declare a healthcheck on the dependent process", service, project)
+	if project == "" {
+		return errors.New("podman waithealthy: empty project name")
+	}
+	if service == "" {
+		return errors.New("podman waithealthy: empty service name")
+	}
+	return pollReady(ctx, func(ctx context.Context) error {
+		cs, err := p.DiscoverContainersInProject(ctx, project, []string{service})
+		if err != nil {
+			return err
+		}
+		if len(cs) == 0 {
+			return errors.New("no running container")
+		}
+		for _, ct := range cs {
+			inf, err := p.inspectFull(ctx, ct.ID)
+			if err != nil {
+				return err
+			}
+			status := inf.State.Health.Status
+			if status == "" || status == "none" {
+				return fmt.Errorf("%s has no healthcheck", ct.Name)
+			}
+			if status != "healthy" {
+				return fmt.Errorf("%s is %s", ct.Name, status)
+			}
+		}
+		return nil
+	})
 }
 
 // WaitServiceLog polls the named service's containers, opens their log
@@ -414,14 +450,25 @@ func (p *Podman) List(ctx context.Context) ([]Container, error) {
 
 // Inspect returns the runtime's current view of one container.
 func (p *Podman) Inspect(ctx context.Context, id string) (Container, error) {
-	if _, err := p.connectedSocket(); err != nil {
+	inf, err := p.inspectFull(ctx, id)
+	if err != nil {
 		return Container{}, err
+	}
+	return podmanInspectToContainer(inf), nil
+}
+
+// inspectFull returns the raw /containers/{id}/json response. Inspect maps
+// to the supervisor-shaped Container; readiness checks need fields that
+// mapping deliberately drops (State.Health), so they call this directly.
+func (p *Podman) inspectFull(ctx context.Context, id string) (podmanContainerInspect, error) {
+	if _, err := p.connectedSocket(); err != nil {
+		return podmanContainerInspect{}, err
 	}
 	var inf podmanContainerInspect
 	if err := p.doJSON(ctx, http.MethodGet, "/v1.40/containers/"+url.PathEscape(id)+"/json", &inf); err != nil {
-		return Container{}, fmt.Errorf("podman inspect: %w", err)
+		return podmanContainerInspect{}, fmt.Errorf("podman inspect: %w", err)
 	}
-	return podmanInspectToContainer(inf), nil
+	return inf, nil
 }
 
 // Wait blocks until the named container reaches the given condition. Only
@@ -681,6 +728,14 @@ type podmanContainerInspect struct {
 	State   struct {
 		Status   string `json:"Status"`
 		ExitCode int    `json:"ExitCode"`
+		// sent1-1sd: State.Health is what podman exposes for a
+		// compose-declared healthcheck ("starting" / "healthy" /
+		// "unhealthy"); absent, or "none", when the service
+		// declares no healthcheck at all. Only WaitServiceHealthy
+		// reads it, via inspectFull.
+		Health struct {
+			Status string `json:"Status"`
+		} `json:"Health"`
 	} `json:"State"`
 	Config struct {
 		Labels map[string]string `json:"Labels"`

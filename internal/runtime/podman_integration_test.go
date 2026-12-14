@@ -453,3 +453,132 @@ func newPodmanSocketServer(t *testing.T, h http.Handler) (string, func()) {
 		_ = os.Remove(path)
 	}
 }
+
+// sent1-1sd: WaitServiceHealthy on the podman adapter. The fake server
+// serves the compose-labelled list plus per-container inspect with a
+// State.Health block; the tests pin the same contract as the docker
+// side: all-running-containers-healthy passes, anything else keeps
+// polling until the caller's deadline surfaces the last reason.
+func TestPodman_WaitServiceHealthy_FakeServer(t *testing.T) {
+	const listJSON = `[
+		{"Id":"h1","Names":["/proj-db-1"],"Image":"pg","State":"running","Labels":{"com.docker.compose.project":"proj","com.docker.compose.service":"db"}},
+		{"Id":"h2","Names":["/other-api-1"],"Image":"alpine","State":"running","Labels":{"com.docker.compose.project":"other","com.docker.compose.service":"api"}}
+	]`
+
+	withInspect := func(health string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1.40/containers/json":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(listJSON))
+			case "/v1.40/containers/h1/json":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"Id":"h1","Name":"/proj-db-1","Image":"pg","Created":"2025","State":{"Status":"running","ExitCode":0,"Health":{"Status":"` + health + `"}},"Config":{"Labels":{}}}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}
+	}
+
+	t.Run("all containers healthy passes", func(t *testing.T) {
+		path, stop := newPodmanSocketServer(t, withInspect("healthy"))
+		defer stop()
+		setUpPodmanShim(t, path)
+		p := NewPodman()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := p.WaitServiceHealthy(ctx, "proj", "db"); err != nil {
+			t.Fatalf("WaitServiceHealthy: %v", err)
+		}
+	})
+
+	t.Run("unhealthy keeps polling until the deadline", func(t *testing.T) {
+		path, stop := newPodmanSocketServer(t, withInspect("unhealthy"))
+		defer stop()
+		setUpPodmanShim(t, path)
+		p := NewPodman()
+		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		defer cancel()
+		err := p.WaitServiceHealthy(ctx, "proj", "db")
+		if err == nil {
+			t.Fatal("WaitServiceHealthy passed with an unhealthy container; want error")
+		}
+		if !strings.Contains(err.Error(), "unhealthy") {
+			t.Fatalf("error does not name the state: %v", err)
+		}
+	})
+
+	t.Run("absent healthcheck keeps polling until the deadline", func(t *testing.T) {
+		// No Health block at all in the inspect payload.
+		srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1.40/containers/json":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(listJSON))
+			case "/v1.40/containers/h1/json":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"Id":"h1","Name":"/proj-db-1","Image":"pg","Created":"2025","State":{"Status":"running","ExitCode":0},"Config":{"Labels":{}}}`))
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		path, stop := newPodmanSocketServer(t, srv)
+		defer stop()
+		setUpPodmanShim(t, path)
+		p := NewPodman()
+		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		defer cancel()
+		err := p.WaitServiceHealthy(ctx, "proj", "db")
+		if err == nil {
+			t.Fatal("WaitServiceHealthy passed with no healthcheck; want error")
+		}
+		if !strings.Contains(err.Error(), "has no healthcheck") {
+			t.Fatalf("error does not name the missing healthcheck: %v", err)
+		}
+	})
+
+	t.Run("no running container fails", func(t *testing.T) {
+		// The list carries no containers for the wanted project/service.
+		srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1.40/containers/json" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+		})
+		path, stop := newPodmanSocketServer(t, srv)
+		defer stop()
+		setUpPodmanShim(t, path)
+		p := NewPodman()
+		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		defer cancel()
+		err := p.WaitServiceHealthy(ctx, "proj", "db")
+		if err == nil {
+			t.Fatal("WaitServiceHealthy passed with no containers; want error")
+		}
+		if !strings.Contains(err.Error(), "no running container") {
+			t.Fatalf("error does not name the missing container: %v", err)
+		}
+	})
+
+	t.Run("other-project containers are not consulted", func(t *testing.T) {
+		// The inspect for the other project's container is not served;
+		// if WaitServiceHealthy asked for it the poll would 404.
+		path, stop := newPodmanSocketServer(t, withInspect("healthy"))
+		defer stop()
+		setUpPodmanShim(t, path)
+		p := NewPodman()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		// "api" only exists in project "other"; asking proj/api must
+		// fail with no running container, never an inspect 404.
+		err := p.WaitServiceHealthy(ctx, "proj", "api")
+		if err == nil {
+			t.Fatal("WaitServiceHealthy passed for a service only present in another project")
+		}
+		if !strings.Contains(err.Error(), "no running container") {
+			t.Fatalf("error does not name the missing container: %v", err)
+		}
+	})
+}
