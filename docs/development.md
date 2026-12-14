@@ -73,6 +73,20 @@ go test ./internal/tracing/...
 go test -race ./internal/process/...
 ```
 
+### Slow Tests
+
+```bash
+# List every test that takes half a second or more
+make test-slow
+```
+
+Almost anything here can be tested in a few milliseconds. A test on that list is to be
+examined: for an inefficiency in the code, or for a quicker way to prove the same thing.
+The usual cause is a test that sleeps and then checks nothing happened; wait for the event
+after which it would have happened, and check then. A test that is valid and cannot be
+quicker stays, with a comment saying why. It does not move to the `integration` tag, which
+is for tests that need Docker or podman.
+
 ### Integration Tests
 
 ```bash

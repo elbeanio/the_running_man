@@ -12,7 +12,14 @@ import (
 )
 
 // A short poll interval keeps the tests fast; production uses PollInterval.
-func init() { pollInterval = 10 * time.Millisecond }
+// So does a short settle: on loopback a listener that hangs up does it in
+// well under a millisecond, and every passing port check otherwise waits out
+// the full PortSettle. The test against Docker's forwarder, which is what the
+// real figure is for, restores both.
+func init() {
+	pollInterval = 10 * time.Millisecond
+	portSettle = 50 * time.Millisecond
+}
 
 func freePort(t *testing.T) int {
 	t.Helper()
@@ -176,7 +183,9 @@ func TestPort_ConnectionClosedAtOnceIsNotReady(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// Long enough for several attempts, each the same as the last: the check
+	// never passes here, so the whole of this is spent waiting.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	if err := Port(ctx, ln.Addr().(*net.TCPAddr).Port); err == nil {
 		t.Error("passed on a port that hangs up at once")

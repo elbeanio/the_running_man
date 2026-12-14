@@ -34,6 +34,7 @@ func (c *lineCounter) count() int {
 // error, but left the context alive -- so a recurring process launched earlier
 // in the loop kept firing on its interval, with nothing left to stop it.
 func TestManager_FailedStartStopsRecurringProcesses(t *testing.T) {
+	t.Parallel()
 	c := &lineCounter{marker: "tick"}
 	m := NewManager([]ProcessConfig{
 		{Name: "cron", Command: "echo tick", Interval: "20ms"},
@@ -99,6 +100,7 @@ func alive(pid int) bool {
 // are ready Go picks at random: a tick could start a run after Stop. A run must
 // not start once the manager is stopped.
 func TestManager_NoRecurringRunAfterStop(t *testing.T) {
+	t.Parallel()
 	c := &lineCounter{marker: "tick"}
 	cfg := ProcessConfig{Name: "cron", Command: "echo tick", Interval: "1h"}
 	m := NewManager([]ProcessConfig{cfg}, c.handle)
@@ -115,6 +117,7 @@ func TestManager_NoRecurringRunAfterStop(t *testing.T) {
 // Restart after Stop started a new process that nothing would ever stop: Stop
 // had already swept the process table.
 func TestManager_RestartAfterStopStartsNothing(t *testing.T) {
+	t.Parallel()
 	r := &pidReporter{}
 	m := NewManager([]ProcessConfig{{Name: "srv", Command: "echo pid=$$; exec sleep 30"}}, r.handle)
 	if err := m.Start(); err != nil {
@@ -142,6 +145,7 @@ func TestManager_RestartAfterStopStartsNothing(t *testing.T) {
 // and outlived Running Man. Here the lock is held across the fork to force
 // that interleaving.
 func TestManager_RunRegisteredAfterStopIsStopped(t *testing.T) {
+	t.Parallel()
 	r := &pidReporter{}
 	cfg := ProcessConfig{Name: "cron", Command: "echo pid=$$; exec sleep 30", Interval: "1h"}
 	m := NewManager([]ProcessConfig{cfg}, r.handle)

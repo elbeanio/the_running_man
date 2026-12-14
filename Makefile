@@ -1,4 +1,4 @@
-.PHONY: build test test-coverage test-integration test-race clean deps install install-local fmt lint help
+.PHONY: build test test-slow test-coverage test-integration test-race clean deps install install-local fmt lint help
 
 # Default target
 all: build
@@ -11,14 +11,23 @@ build:
 	@go build -o running-man ./cmd/running-man
 	@echo "✓ Build successful"
 
-# Timeout for test runs. The suite completes in ~5s, so this only ever fires on a
-# genuine hang -- which is a far better signal than the Go default of 10m.
+# Timeout for test runs. The suite completes in seconds, so this only ever fires
+# on a genuine hang -- which is a far better signal than the Go default of 10m.
 TEST_TIMEOUT ?= 60s
 
 # Run all tests
 test:
 	@echo "Running tests..."
 	@go test ./... -timeout $(TEST_TIMEOUT)
+
+# List the tests that take half a second or more, subtests included. PROJECT.md
+# says each is to be examined, so this is the list to examine. A report, not a
+# gate: it does not fail, and it says nothing about whether the tests passed.
+test-slow:
+	@go test ./... -count=1 -v -timeout $(TEST_TIMEOUT) | awk ' \
+		/^ *--- (PASS|FAIL)/ { t = $$NF; gsub(/[()s]/, "", t); \
+			if (t + 0 >= 0.5) { print; n++ } } \
+		END { if (!n) print "No test took half a second or more." }'
 
 # Run tests with coverage
 test-coverage:
@@ -118,6 +127,7 @@ help:
 	@echo "Available targets:"
 	@echo "  build            - Build the binary (default)"
 	@echo "  test             - Run unit tests"
+	@echo "  test-slow        - List tests that take half a second or more"
 	@echo "  test-coverage    - Run tests with coverage"
 	@echo "  test-integration - Run the integration-tagged tests (needs Docker)"
 	@echo "  test-race        - Run tests with race detector"

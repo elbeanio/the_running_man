@@ -13,6 +13,7 @@ import (
 // there is until depends_on exists: a database listed before the API that uses
 // it should start first.
 func TestManager_KeepsConfigOrder(t *testing.T) {
+	t.Parallel()
 	var configs []ProcessConfig
 	var want []string
 	for i := range 12 {
@@ -53,6 +54,7 @@ func TestManager_KeepsConfigOrder(t *testing.T) {
 // Stopping iterated the process map, so shutdown order was random. It is now
 // the reverse of config order: the last thing started is the first stopped.
 func TestManager_StopsInReverseConfigOrder(t *testing.T) {
+	t.Parallel()
 	m := NewManager([]ProcessConfig{
 		{Name: "db", Command: "true"},
 		{Name: "api", Command: "true"},

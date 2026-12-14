@@ -10,6 +10,7 @@ import (
 )
 
 func TestProcessWrapper_BasicExecution(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var lines []string
 
@@ -50,6 +51,7 @@ func TestProcessWrapper_BasicExecution(t *testing.T) {
 }
 
 func TestProcessWrapper_ErrorOutput(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var stderrLines []string
 
@@ -125,6 +127,7 @@ func TestProcessWrapper_EnvironmentInheritance(t *testing.T) {
 }
 
 func TestProcessWrapper_NonZeroExit(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test-fail", "exit 42", []string{}, "", nil)
 
 	if err := wrapper.Start(); err != nil {
@@ -146,6 +149,7 @@ func TestProcessWrapper_NonZeroExit(t *testing.T) {
 // Batch 4: Helper method tests
 
 func TestPID_NotStarted(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test", "echo", []string{"hi"}, "", nil)
 	// Don't call Start()
 
@@ -156,6 +160,7 @@ func TestPID_NotStarted(t *testing.T) {
 }
 
 func TestPID_AfterStart(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test", "sleep", []string{"2"}, "", nil)
 
 	if err := wrapper.Start(); err != nil {
@@ -170,6 +175,7 @@ func TestPID_AfterStart(t *testing.T) {
 }
 
 func TestGetStatus_Running(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test", "sleep", []string{"2"}, "", nil)
 
 	if err := wrapper.Start(); err != nil {
@@ -188,6 +194,7 @@ func TestGetStatus_Running(t *testing.T) {
 }
 
 func TestGetStatus_Stopped(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test", "echo", []string{"done"}, "", nil)
 
 	if err := wrapper.Start(); err != nil {
@@ -203,6 +210,7 @@ func TestGetStatus_Stopped(t *testing.T) {
 }
 
 func TestGetStatus_Failed(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test", "exit 1", []string{}, "", nil)
 
 	if err := wrapper.Start(); err != nil {
@@ -218,6 +226,7 @@ func TestGetStatus_Failed(t *testing.T) {
 }
 
 func TestIsRunning_NotStarted(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test", "echo", []string{"hi"}, "", nil)
 	// Don't start
 
@@ -229,6 +238,7 @@ func TestIsRunning_NotStarted(t *testing.T) {
 }
 
 func TestIsRunning_AfterExit(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test", "echo", []string{"done"}, "", nil)
 
 	if err := wrapper.Start(); err != nil {
@@ -244,6 +254,7 @@ func TestIsRunning_AfterExit(t *testing.T) {
 }
 
 func TestStartTime(t *testing.T) {
+	t.Parallel()
 	before := time.Now()
 
 	wrapper := New("test", "echo", []string{"test"}, "", nil)
@@ -262,6 +273,7 @@ func TestStartTime(t *testing.T) {
 }
 
 func TestCommandString_NoArgs(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test", "echo", nil, "", nil)
 
 	cmd := wrapper.CommandString()
@@ -271,6 +283,7 @@ func TestCommandString_NoArgs(t *testing.T) {
 }
 
 func TestCommandString_WithArgs(t *testing.T) {
+	t.Parallel()
 	wrapper := New("test", "echo", []string{"hello", "world"}, "", nil)
 
 	cmd := wrapper.CommandString()
@@ -297,6 +310,7 @@ func waitForPID(w *ProcessWrapper, timeout time.Duration) error {
 // Tests for shell feature support
 
 func TestShellFeature_ChangeDirectory(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var lines []string
 
@@ -338,6 +352,7 @@ func TestShellFeature_ChangeDirectory(t *testing.T) {
 }
 
 func TestShellFeature_CommandChaining(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var lines []string
 
@@ -381,6 +396,7 @@ func TestShellFeature_CommandChaining(t *testing.T) {
 }
 
 func TestShellFeature_Pipes(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var lines []string
 
@@ -421,6 +437,7 @@ func TestShellFeature_Pipes(t *testing.T) {
 }
 
 func TestShellFeature_ExitCodePropagation(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var lines []string
 
@@ -451,6 +468,7 @@ func TestShellFeature_ExitCodePropagation(t *testing.T) {
 }
 
 func TestShellFeature_CommandStringDisplay(t *testing.T) {
+	t.Parallel()
 	// Verify that CommandString returns the original command, not the shell wrapper
 	wrapper := New("test-display", "cd /tmp && pwd", []string{}, "", nil)
 
@@ -486,6 +504,7 @@ func TestShellFeature_CommandStringDisplay(t *testing.T) {
 // Parsing and appending under a lock is real work, so this is not a contrived
 // scenario, just an exaggerated one.
 func TestProcessWrapper_CapturesAllOutputBeforeExit(t *testing.T) {
+	t.Parallel()
 	const wantLines = 50
 
 	var mu sync.Mutex
@@ -560,6 +579,7 @@ func TestProcessWrapper_WaitDoesNotHangOnLingeringChild(t *testing.T) {
 // so every line the process logged afterwards was lost. The error was only
 // printed when not silent, and TUI mode is silent, so it happened invisibly.
 func TestProcessWrapper_LongLineDoesNotEndCapture(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var lines []string
 	handler := func(source string, line string, timestamp time.Time, isStderr bool) {
@@ -617,6 +637,7 @@ func TestProcessWrapper_LongLineDoesNotEndCapture(t *testing.T) {
 // accumulates across reads, so a line longer than the 64KB read buffer but
 // under MaxLineBytes has to arrive intact.
 func TestProcessWrapper_LineLongerThanReadBufferIsIntact(t *testing.T) {
+	t.Parallel()
 	const lineLen = 200 * 1024 // > 64KB read buffer, < 1MB max
 
 	var mu sync.Mutex
@@ -664,6 +685,7 @@ func TestProcessWrapper_LineLongerThanReadBufferIsIntact(t *testing.T) {
 // Run with -race; this fails there, not here, if the wrapper goes back to
 // proxying cmd.ProcessState.
 func TestProcessWrapper_StateAccessorsAreRaceFree(t *testing.T) {
+	t.Parallel()
 	handler := func(source, line string, ts time.Time, isStderr bool) {}
 	wrapper := New("racy", "echo hello; echo world", []string{}, "", handler)
 
@@ -723,6 +745,7 @@ func TestProcessWrapper_StateAccessorsAreRaceFree(t *testing.T) {
 // process's start time cannot change. This checks the plumbing that makes that
 // possible.
 func TestStartTimeOf(t *testing.T) {
+	t.Parallel()
 	// Our own pid has a start time, and it is stable across reads.
 	own := startTimeOf(os.Getpid())
 	if own == "" {
@@ -739,6 +762,7 @@ func TestStartTimeOf(t *testing.T) {
 }
 
 func TestListProcesses_IncludesStartTimes(t *testing.T) {
+	t.Parallel()
 	entries, err := listProcesses()
 	if err != nil {
 		t.Fatalf("listProcesses: %v", err)

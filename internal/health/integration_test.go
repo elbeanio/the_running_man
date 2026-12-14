@@ -18,8 +18,9 @@ func TestPort_ThroughDockersForwarder(t *testing.T) {
 	if err := exec.Command("docker", "image", "inspect", "alpine:latest").Run(); err != nil {
 		t.Skip("Docker or alpine:latest not available")
 	}
-	pollInterval = PollInterval
-	defer func() { pollInterval = 10 * time.Millisecond }()
+	shortPoll, shortSettle := pollInterval, portSettle
+	pollInterval, portSettle = PollInterval, PortSettle
+	defer func() { pollInterval, portSettle = shortPoll, shortSettle }()
 
 	port := 18000 + int(time.Now().UnixNano()%1000)
 	name := fmt.Sprintf("rmport%d", time.Now().UnixNano())

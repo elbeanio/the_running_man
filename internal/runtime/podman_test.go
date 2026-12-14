@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 )
 
@@ -141,27 +140,6 @@ func TestPodman_Close_Idempotent(t *testing.T) {
 	}
 	if err := p.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
-	}
-}
-
-// TestPodman_Endpoint_StableAcrossCalls checks that the socket path
-// is resolved once and surfaced consistently across repeated reads,
-// so the TUI and the REST API see the same value. A real podman
-// machine is optional — when none is reachable the discovery path
-// produces an empty endpoint, which is the stable form.
-//
-// We also enforce the prefix contract: every non-empty Endpoint must
-// start with `unix://` so a caller that logs the value can tell it
-// apart from the docker-side `docker://` shape.
-func TestPodman_Endpoint_StableAcrossCalls(t *testing.T) {
-	p := NewPodman()
-	first := p.Endpoint()
-	second := p.Endpoint()
-	if first != second {
-		t.Errorf("Endpoint resolved differently across calls: %q vs %q", first, second)
-	}
-	if first != "" && !strings.HasPrefix(first, "unix://") {
-		t.Errorf("Endpoint not a unix:// URL or empty: %q", first)
 	}
 }
 

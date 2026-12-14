@@ -47,6 +47,7 @@ func streamName(isStderr bool) string {
 // buffer. Each stream's end is reported after its last line, and before Wait
 // returns, so the flush lands ahead of anything reported about the exit.
 func TestWrapper_ReportsStreamEndAfterTheLastLine(t *testing.T) {
+	t.Parallel()
 	r := &streamEvents{}
 	w := New("p", "echo out; echo err >&2", nil, "", r.line)
 	w.OnStreamEnd(r.end)
@@ -73,6 +74,7 @@ func TestWrapper_ReportsStreamEndAfterTheLastLine(t *testing.T) {
 // creates later: a restart after a crash is exactly when a traceback is likely
 // to be the last output.
 func TestManager_ReportsStreamEndForRestartedProcesses(t *testing.T) {
+	t.Parallel()
 	r := &streamEvents{}
 	m := NewManager([]ProcessConfig{{
 		Name:           "crashy",

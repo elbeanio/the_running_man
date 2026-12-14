@@ -627,7 +627,10 @@ func TestReceiver_WaitForReadyRejectsAForeignServer(t *testing.T) {
 	// A receiver that was never started, pointed at the impostor's port.
 	r := NewReceiver(NewSpanStorage(10, time.Minute, 1<<30), nil, port)
 
-	err = r.WaitForReady(600 * time.Millisecond)
+	// The timeout only has to let one request through, and WaitForReady makes
+	// its first before it looks at the clock. It was 600ms, all of it spent
+	// asking the same question six times.
+	err = r.WaitForReady(10 * time.Millisecond)
 	if err == nil {
 		t.Fatal("WaitForReady accepted a foreign server answering /health with 200")
 	}
