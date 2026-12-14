@@ -107,6 +107,11 @@ type ProcessWrapper struct {
 	onEnd   StreamEndHandler
 	wg      sync.WaitGroup
 
+	// waitOnce makes Wait safe to call from several goroutines; waitErr is
+	// what they all return.
+	waitOnce sync.Once
+	waitErr  error
+
 	// grace is StopGrace, shortened by tests.
 	grace time.Duration
 	// stopping is the stop in progress, if any. Guarded by stopMu.
@@ -319,8 +324,23 @@ func (w *ProcessWrapper) captureStream(stream io.ReadCloser, isStderr bool) {
 	}
 }
 
-// Wait waits for the process to complete and all output to be captured
+// Wait waits for the process to complete, all output to be captured, and --
+// if the process was stopped -- everything it started to be gone.
+//
+// Any number of callers may wait, and all get the same result. os/exec allows
+// one Wait, and there are two callers whenever a process is restarted: the
+// manager's waiter, and the restart. The loser got "Wait was already called"
+// or "wait: no child processes", and returned without having waited.
 func (w *ProcessWrapper) Wait() error {
+	if w.PID() <= 0 {
+		// Not started. Not remembered, so it can be waited for once it has.
+		return w.cmd.Wait()
+	}
+	w.waitOnce.Do(func() { w.waitErr = w.wait() })
+	return w.waitErr
+}
+
+func (w *ProcessWrapper) wait() error {
 	// Drain the output readers BEFORE reaping the process.
 	//
 	// os/exec closes the stdout/stderr pipes inside cmd.Wait, and its docs are

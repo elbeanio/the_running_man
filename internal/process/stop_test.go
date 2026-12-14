@@ -1,6 +1,7 @@
 package process
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -290,5 +291,110 @@ func TestStopSet(t *testing.T) {
 
 	if _, listed := stopSet(entries, 999); listed {
 		t.Error("a pid that is not in the listing was reported as listed")
+	}
+}
+
+// Wait did not wait for a recurring process's run, only for the manager to be
+// stopped. A run in flight when Running Man quit was sent SIGTERM and then
+// left: Running Man exited before the grace period ended, taking the SIGKILL
+// with it.
+func TestManager_WaitCoversARecurringRunInFlight(t *testing.T) {
+	t.Parallel()
+	log := &lineLog{}
+	killOnCleanup(t, log)
+	m := NewManager([]ProcessConfig{{
+		Name: "p",
+		Command: script(t, "run.sh", `
+trap '' TERM
+echo "pid=$$"
+exec sleep 30 > /dev/null 2>&1
+`),
+		Interval: "1h",
+	}}, log.handle)
+	m.grace = 100 * time.Millisecond
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(5*time.Second, func() bool { return len(log.pids()) == 1 }) {
+		t.Fatal("the run did not start")
+	}
+	run := log.pids()[0]
+
+	_ = m.Stop()
+	_ = m.Wait()
+
+	if alive(run) {
+		t.Errorf("pid %d, a recurring run, is still running after Wait()", run)
+	}
+}
+
+// A restart waits for the old run while the manager's own waiter is still
+// waiting for it, and os/exec allows one Wait. The second caller got "Wait was
+// already called" or "wait: no child processes", at once or not depending on
+// which won, so a restart could start the new run before the old was gone.
+func TestProcessWrapper_WaitFromSeveralCallers(t *testing.T) {
+	t.Parallel()
+	g := newGate(t)
+	w := New("p", `read go < "`+g.path+`"; exit 3`, nil, "", nil)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	const callers = 4
+	errs := make(chan error, callers)
+	for range callers {
+		go func() { errs <- w.Wait() }()
+	}
+	g.open(t)
+
+	for range callers {
+		err := <-errs
+		var exited *exec.ExitError
+		if !errors.As(err, &exited) || exited.ExitCode() != 3 {
+			t.Errorf("Wait() = %v, want exit status 3 for every caller", err)
+		}
+	}
+}
+
+// Wait's waiter for a process ends when that process is restarted, so the new
+// run had nobody waiting for it. Headless, where Wait is what Running Man
+// exits on, it exited with a restarted process still inside its grace period.
+func TestManager_WaitCoversARestartedProcess(t *testing.T) {
+	t.Parallel()
+	log := &lineLog{}
+	killOnCleanup(t, log)
+	m := NewManager([]ProcessConfig{
+		{Name: "keep", Command: "exec sleep 30"},
+		{Name: "p", Command: script(t, "run.sh", `
+trap '' TERM
+echo "pid=$$"
+exec sleep 30 > /dev/null 2>&1
+`)},
+	}, log.handle)
+	m.grace = 100 * time.Millisecond
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		_ = m.Wait()
+	}()
+	if !waitFor(5*time.Second, func() bool { return len(log.pids()) == 1 }) {
+		t.Fatal("the process did not start")
+	}
+	if err := m.Restart("p"); err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(5*time.Second, func() bool { return len(log.pids()) == 2 }) {
+		t.Fatal("the process did not restart")
+	}
+	restarted := log.pids()[1]
+
+	_ = m.Stop()
+	<-waited
+
+	if alive(restarted) {
+		t.Errorf("pid %d, a restarted process, is still running after Wait()", restarted)
 	}
 }
