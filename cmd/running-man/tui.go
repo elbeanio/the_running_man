@@ -54,7 +54,7 @@ const (
 type model struct {
 	apiURL         string
 	sources        []string
-	sourceTypes    map[string]string // source name -> type ("process", "docker", "system", "traces")
+	sourceTypes    map[string]string // source name -> type ("process", "container", "system", "traces")
 	selectedSource int
 	logs           []logEntry
 	err            error
@@ -1135,7 +1135,7 @@ func sortSourcesWithTypes(sources []string, sourceTypes map[string]string) []str
 		switch sourceType {
 		case "system":
 			runningMan = append(runningMan, source)
-		case "docker":
+		case "container":
 			docker = append(docker, source)
 		case "process", "otlp":
 			// otlp sources are log records POSTed to the OTLP receiver (e.g. from a
@@ -1163,10 +1163,10 @@ func sortSourcesWithTypes(sources []string, sourceTypes map[string]string) []str
 	return result
 }
 
-// isDockerContainer checks if a source is a Docker container using source type information.
-func isDockerContainer(name string, sourceTypes map[string]string) bool {
+// isContainer checks if a source is a container, of either runtime, using source type information.
+func isContainer(name string, sourceTypes map[string]string) bool {
 	if sourceType, ok := sourceTypes[name]; ok {
-		return sourceType == "docker"
+		return sourceType == "container"
 	}
 	return false
 }
@@ -1186,7 +1186,7 @@ func renderHeader(sources []string, selected int, width int, sourceTypes map[str
 			activeTabColor = lipgloss.Color("172") // Amber
 		} else if source == "Traces" {
 			activeTabColor = lipgloss.Color("127") // Medium purple
-		} else if isDockerContainer(source, sourceTypes) {
+		} else if isContainer(source, sourceTypes) {
 			activeTabColor = lipgloss.Color("70") // Medium sea green (docker)
 		} else {
 			activeTabColor = lipgloss.Color("208") // Orange (processes - distinct from docker)
@@ -1210,7 +1210,7 @@ func renderHeader(sources []string, selected int, width int, sourceTypes map[str
 		} else if source == "Traces" || source == startupTab {
 			normalStyle = tracesTabStyle
 			selectedStyle = tracesSelectedTabStyle
-		} else if isDockerContainer(source, sourceTypes) {
+		} else if isContainer(source, sourceTypes) {
 			normalStyle = dockerTabStyle
 			selectedStyle = dockerSelectedTabStyle
 		} else {
@@ -1243,7 +1243,7 @@ func renderHeader(sources []string, selected int, width int, sourceTypes map[str
 			displayName = "🔍  " + source // 2 spaces after 2-column emoji
 		} else if source == startupTab {
 			displayName = "🚦  " + source // 2 spaces after 2-column emoji
-		} else if isDockerContainer(source, sourceTypes) {
+		} else if isContainer(source, sourceTypes) {
 			displayName = "🐳  " + source // 2 spaces after 2-column emoji
 		} else {
 			displayName = "🔧 " + source // Wrench emoji (2 columns, consistent)

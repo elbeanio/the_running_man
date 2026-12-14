@@ -79,9 +79,10 @@ so the developer and the agent are looking at the same run.
 
 - **Source** — anything that feeds lines or spans into the **ring buffer**. Every entry
   has a source, identified by name. Sources are what the **TUI** tabs between.
-- **Source type** — what kind of producer a source is: `process`, `docker`, `system`,
+- **Source type** — what kind of producer a source is: `process`, `container`, `system`,
   `traces` or `otlp`. Distinct from **process type**, which is free-text metadata about a
-  managed process; source type is a closed set used by the buffer and the TUI.
+  managed process; source type is a closed set used by the buffer and the TUI. `container`
+  is a container of either **container runtime**; it was `docker` before podman was one.
 - **OTLP source** — log records POSTed to the OTLP receiver's `/v1/logs`, typically from a
   browser, which has no stdout to capture. Distinct from a **managed process**: the source
   name and timestamp come from the sender, so an `otlp` entry is *not* evidence of its own

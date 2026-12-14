@@ -57,7 +57,7 @@ func TestLineSourceType(t *testing.T) {
 		{"running-man", "process", "system"},
 		{"running-man", "system", "system"},
 		{"backend", "process", "process"},
-		{"duet-db-1", "docker", "docker"},
+		{"duet-db-1", "container", "container"},
 	} {
 		if got := lineSourceType(tc.source, tc.via); got != tc.want {
 			t.Errorf("lineSourceType(%q, %q) = %q, want %q", tc.source, tc.via, got, tc.want)

@@ -26,7 +26,7 @@ type LogEntry struct {
 	Timestamp  time.Time `json:"timestamp"`
 	Level      LogLevel  `json:"level"`
 	Source     string    `json:"source"`
-	SourceType string    `json:"source_type,omitempty"` // "process", "docker", "system", "traces", "otlp"
+	SourceType string    `json:"source_type,omitempty"` // "process", "container", "system", "traces", "otlp"
 	Message    string    `json:"message"`
 	Raw        string    `json:"raw"`
 	Stacktrace string    `json:"stacktrace,omitempty"`
