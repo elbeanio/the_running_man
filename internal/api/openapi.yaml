@@ -350,6 +350,10 @@ paths:
       description: |
         Stops and restarts the specified managed process.
 
+        The old run is sent SIGTERM and has 2 seconds to exit before SIGKILL. The new run
+        is started, and the response sent, once the old run and everything it started are
+        gone, so the call can take up to about 2 seconds.
+
         Reaching the socket at all requires permission to open a file in the project
         directory, so there is no additional caller check. The loopback-only 403 this
         endpoint used to return went away with the TCP port.

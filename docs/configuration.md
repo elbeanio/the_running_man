@@ -143,6 +143,27 @@ Processes with an `interval` field run repeatedly at the specified interval unti
 
 **Note**: Recurring processes run forever until The Running Man is stopped. They don't participate in the normal process wait/exit logic.
 
+#### How a process is stopped
+
+On a restart, on `POST /processes/stop-all` and when Running Man quits, a process is sent
+`SIGTERM`, and so is everything it started: its process group, and any descendant that has
+left the group. They have **2 seconds** to exit. Whatever is still running then is sent
+`SIGKILL`, whether or not the process itself has already gone.
+
+- A restart starts the new run only once the old one and its descendants are gone, so
+  the new run does not find its port still held by an old worker. It therefore takes as
+  long as the process takes to shut down, up to 2 seconds.
+- Running Man does not exit until the processes it stopped are gone.
+- Each process is signalled once. A server that treats a second signal as "stop now"
+  gets its clean shutdown.
+
+**Not covered:** a process that both started its own session and outlived the parent that
+started it (a daemon) before the stop. Nothing ties it to the process any longer, so it is
+not signalled. The grace period is not configurable.
+
+**Changed:** a process used to be sent `SIGKILL` within milliseconds of its `SIGTERM`, so
+no shutdown handler ever finished.
+
 #### Dependencies and healthchecks
 
 A process can wait for other processes, or for Compose services, to be **ready** before it

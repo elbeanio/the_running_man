@@ -5,8 +5,10 @@ package process
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"sync"
@@ -86,6 +88,15 @@ type Manager struct {
 	// different random order on every run.
 	order []string
 
+	// grace is StopGrace unless a test shortens it.
+	grace time.Duration
+
+	// runs counts the recurring runs in flight, so Wait can outlast them.
+	// Guarded by runsMu; runsDone is signalled when it reaches zero.
+	runs     int
+	runsMu   sync.Mutex
+	runsDone *sync.Cond
+
 	// startup is the dependency state; see startup.go.
 	startup        *startup
 	serviceReady   ServiceReadiness
@@ -115,6 +126,8 @@ func NewManagerWithOTEL(configs []ProcessConfig, handler LineHandler, otelEndpoi
 		otelEnabled:  otelEnabled,
 	}
 
+	m.runsDone = sync.NewCond(&m.runsMu)
+
 	// Store configs for later restart
 	for _, cfg := range configs {
 		if _, dup := m.configs[cfg.Name]; !dup {
@@ -139,6 +152,9 @@ func (m *Manager) OnStreamEnd(fn StreamEndHandler) {
 func (m *Manager) newWrapper(name string, cfg ProcessConfig) *ProcessWrapper {
 	w := NewWithOTEL(name, cfg.Command, cfg.Args, cfg.Shell, m.feedHandler(name), m.otelEndpoint, m.otelPort, m.otelEnabled)
 	w.OnStreamEnd(m.onEnd)
+	if m.grace > 0 {
+		w.grace = m.grace
+	}
 	return w
 }
 
@@ -254,13 +270,45 @@ func (m *Manager) startRecurringProcess(name string, cfg ProcessConfig, interval
 	}
 }
 
+// beginRun counts a recurring run in, unless the manager has been stopped.
+// The check and the count are one step, so a run cannot slip in after
+// awaitRuns has found none.
+func (m *Manager) beginRun() bool {
+	m.runsMu.Lock()
+	defer m.runsMu.Unlock()
+	if m.ctx.Err() != nil {
+		return false
+	}
+	m.runs++
+	return true
+}
+
+func (m *Manager) endRun() {
+	m.runsMu.Lock()
+	defer m.runsMu.Unlock()
+	if m.runs--; m.runs == 0 {
+		m.runsDone.Broadcast()
+	}
+}
+
+// awaitRuns blocks until no recurring run is in flight. Only meaningful once
+// the manager is stopped; before that another can always begin.
+func (m *Manager) awaitRuns() {
+	m.runsMu.Lock()
+	defer m.runsMu.Unlock()
+	for m.runs > 0 {
+		m.runsDone.Wait()
+	}
+}
+
 // runRecurringProcess executes a single instance of a recurring process
 func (m *Manager) runRecurringProcess(name string, cfg ProcessConfig) {
 	// The ticker and cancellation can be ready together, and select picks
 	// between them at random, so a tick can arrive after Stop.
-	if m.ctx.Err() != nil {
+	if !m.beginRun() {
 		return
 	}
+	defer m.endRun()
 
 	// Create a new wrapper for this execution
 	wrapper := m.newWrapper(name, cfg)
@@ -302,8 +350,8 @@ func (m *Manager) runRecurringProcess(name string, cfg ProcessConfig) {
 // Note: Recurring processes (with interval) run forever until context is cancelled
 //
 // Wait must not be called concurrently. Each call spawns one waiter goroutine per
-// managed process, and those waiters call (*os/exec.Cmd).Wait, which is not safe
-// for concurrent use.
+// managed process, and each waiter restarts the process if it crashes: two
+// calls would restart it twice.
 func (m *Manager) Wait() error {
 	m.mu.RLock()
 	// Filter out recurring processes. Configured processes, not just started
@@ -422,6 +470,31 @@ func (m *Manager) Wait() error {
 	// TestManager_WaitReturnsWhenNoRecurringProcesses.
 	if hasRecurring {
 		<-m.ctx.Done()
+
+		// A run in flight has been signalled by Stop and is not gone yet.
+		// Returning now lets Running Man exit before the grace period ends,
+		// and with it the SIGKILL for a run that ignores SIGTERM.
+		m.awaitRuns()
+	}
+
+	// Once stopped, wait for whatever is registered, not only for what the
+	// waiters above were following. A waiter ends when its process is
+	// restarted, so a restarted process has none: without this, Running Man
+	// exited while that process was still inside its grace period.
+	if m.ctx.Err() != nil {
+		m.mu.RLock()
+		registered := make([]*ProcessWrapper, 0, len(m.processes))
+		for _, w := range m.processes {
+			registered = append(registered, w)
+		}
+		m.mu.RUnlock()
+		for _, w := range registered {
+			// Not started: a recurring process between runs, or one still
+			// waiting on its dependencies. Nothing to wait for.
+			if w.PID() > 0 {
+				_ = w.Wait()
+			}
+		}
 	}
 
 	return firstErr
@@ -502,13 +575,11 @@ func (m *Manager) Restart(processName string) error {
 			}
 		}
 		if err := existing.Wait(); err != nil {
-			// Ignore "Wait was already called" errors - process already exited
-			// Also ignore expected exit statuses when killing processes
-			if !strings.Contains(err.Error(), "Wait was already called") &&
-				!strings.Contains(err.Error(), "signal: killed") &&
-				!strings.Contains(err.Error(), "signal: terminated") &&
-				!strings.Contains(err.Error(), "exit status 1") && // Common when killed
-				!strings.Contains(err.Error(), "exit status 137") { // SIGKILL
+			// Not an exit status, whatever it is: the process was asked to
+			// stop, and one that handles SIGTERM picks its own (143 by
+			// convention, 0, or whatever its framework returns).
+			var exited *exec.ExitError
+			if !errors.As(err, &exited) {
 				// Log warning through handler if available
 				if m.handler != nil {
 					m.handler("running-man", fmt.Sprintf("Warning: error waiting for process %s: %v", processName, err), time.Now(), true)

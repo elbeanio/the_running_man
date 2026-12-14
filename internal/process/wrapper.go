@@ -20,7 +20,6 @@ package process
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -97,20 +96,27 @@ var outputDrainTimeout = 5 * time.Second
 
 // ProcessWrapper wraps a child process and captures its output
 type ProcessWrapper struct {
-	cmd       *exec.Cmd
-	name      string
-	command   string
-	args      []string
-	shell     string
-	stdout    io.ReadCloser
-	stderr    io.ReadCloser
-	handler   LineHandler
-	onEnd     StreamEndHandler
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	killTimer *time.Timer
-	timerMu   sync.Mutex
+	cmd     *exec.Cmd
+	name    string
+	command string
+	args    []string
+	shell   string
+	stdout  io.ReadCloser
+	stderr  io.ReadCloser
+	handler LineHandler
+	onEnd   StreamEndHandler
+	wg      sync.WaitGroup
+
+	// waitOnce makes Wait safe to call from several goroutines; waitErr is
+	// what they all return.
+	waitOnce sync.Once
+	waitErr  error
+
+	// grace is StopGrace, shortened by tests.
+	grace time.Duration
+	// stopping is the stop in progress, if any. Guarded by stopMu.
+	stopMu   sync.Mutex
+	stopping *stopping
 
 	// State below is owned by the wrapper and guarded by stateMu.
 	//
@@ -156,8 +162,6 @@ func New(name string, command string, args []string, shell string, handler LineH
 // Terminal pass-through is suppressed via internal/termout when something else
 // owns the screen; the wrapper has no opinion about it.
 func NewWithOTEL(name string, command string, args []string, shell string, handler LineHandler, otelEndpoint string, otelPort int, otelEnabled bool) *ProcessWrapper {
-	ctx, cancel := context.WithCancel(context.Background())
-
 	// Default to /bin/sh if no shell specified
 	if shell == "" {
 		shell = "/bin/sh"
@@ -172,7 +176,11 @@ func NewWithOTEL(name string, command string, args []string, shell string, handl
 	}
 
 	// Execute command in shell to support cd, &&, pipes, etc.
-	cmd := exec.CommandContext(ctx, shell, "-c", fullCommand)
+	//
+	// Not exec.CommandContext. os/exec answers a cancelled context with
+	// SIGKILL, and Stop cancelled it straight after sending SIGTERM, so no
+	// process was ever given time to shut down.
+	cmd := exec.Command(shell, "-c", fullCommand)
 
 	// Set up session for proper termination of shell and all child processes
 	// Using Setsid instead of Setpgid creates a new session which is better for
@@ -210,8 +218,7 @@ func NewWithOTEL(name string, command string, args []string, shell string, handl
 		shell:   shell,
 		cmd:     cmd,
 		handler: handler,
-		ctx:     ctx,
-		cancel:  cancel,
+		grace:   StopGrace,
 	}
 }
 
@@ -317,8 +324,23 @@ func (w *ProcessWrapper) captureStream(stream io.ReadCloser, isStderr bool) {
 	}
 }
 
-// Wait waits for the process to complete and all output to be captured
+// Wait waits for the process to complete, all output to be captured, and --
+// if the process was stopped -- everything it started to be gone.
+//
+// Any number of callers may wait, and all get the same result. os/exec allows
+// one Wait, and there are two callers whenever a process is restarted: the
+// manager's waiter, and the restart. The loser got "Wait was already called"
+// or "wait: no child processes", and returned without having waited.
 func (w *ProcessWrapper) Wait() error {
+	if w.PID() <= 0 {
+		// Not started. Not remembered, so it can be waited for once it has.
+		return w.cmd.Wait()
+	}
+	w.waitOnce.Do(func() { w.waitErr = w.wait() })
+	return w.waitErr
+}
+
+func (w *ProcessWrapper) wait() error {
 	// Drain the output readers BEFORE reaping the process.
 	//
 	// os/exec closes the stdout/stderr pipes inside cmd.Wait, and its docs are
@@ -358,76 +380,163 @@ func (w *ProcessWrapper) Wait() error {
 	// Capture the exit state under stateMu before anything can read it.
 	w.recordExit()
 
-	// Cancel kill timer if process exited gracefully
-	w.timerMu.Lock()
-	if w.killTimer != nil {
-		w.killTimer.Stop()
-		w.killTimer = nil
-	}
-	w.timerMu.Unlock()
+	// A stopped process is not stopped until what it started is.
+	w.awaitStopped()
 
 	return err
 }
 
-// Stop gracefully stops the process and all its children
+// StopGrace is how long a stopped process and its descendants have to exit
+// after SIGTERM before they are sent SIGKILL.
+const StopGrace = 2 * time.Second
+
+// stopping is a stop in progress: what was signalled, and the timer that kills
+// whatever is left of it at the end of the grace period.
+type stopping struct {
+	// members is the process's descendants and the rest of its process group
+	// as they stood when Stop was called, by pid. Not the process itself,
+	// which Wait reaps.
+	members map[int]procEntry
+	timer   *time.Timer
+	// killed is closed once the timer has sent its SIGKILLs.
+	killed chan struct{}
+}
+
+// Stop asks the process and everything it started to exit, and returns without
+// waiting for them. Whatever is still alive after the grace period is sent
+// SIGKILL; Wait returns once all of it is gone.
+//
+// Stopping a process that has not started, has exited, or is already being
+// stopped does nothing.
 func (w *ProcessWrapper) Stop() error {
-	if w.cmd.Process != nil {
-		pid := w.cmd.Process.Pid
-		// Get process group ID (negative PID sends signal to process group)
-		pgid, err := syscall.Getpgid(pid)
-		hasPgid := err == nil && pgid > 0
+	w.stopMu.Lock()
+	defer w.stopMu.Unlock()
 
-		if hasPgid {
-			// We have PGID, kill entire process group
-			// Send SIGTERM to entire process group
-			_ = syscall.Kill(-pgid, syscall.SIGTERM)
-		} else {
-			// If we can't get PGID, kill just the process
-			// Send SIGTERM to process
-			_ = syscall.Kill(pid, syscall.SIGTERM)
-		}
-
-		// Also proactively find and kill any child processes
-		// This helps with processes like Uvicorn that create child processes
-		// Run it immediately (not in goroutine) to avoid races
-		findAndKillChildProcesses(pid)
-
-		// Give it 2 seconds to shut down gracefully (reduced from 5 for faster restart)
-		w.timerMu.Lock()
-		w.killTimer = time.AfterFunc(2*time.Second, func() {
-			w.timerMu.Lock()
-			defer w.timerMu.Unlock()
-
-			// Check if process is still running
-			if w.cmd.Process != nil && w.IsRunning() {
-				termout.Errorf("[running-man] Process didn't stop gracefully, sending SIGKILL...\n")
-				// Re-get PID and PGID since they might have changed
-				currentPid := w.cmd.Process.Pid
-				currentPgid, err := syscall.Getpgid(currentPid)
-				currentHasPgid := err == nil && currentPgid > 0
-
-				// Kill forcefully with SIGKILL
-				if currentHasPgid {
-					// Try to kill process group if we have it
-					_ = syscall.Kill(-currentPgid, syscall.SIGKILL)
-				} else {
-					// Kill just the process
-					_ = syscall.Kill(currentPid, syscall.SIGKILL)
-				}
-				// Also kill any remaining child processes
-				findAndKillChildProcesses(currentPid)
-			}
-		})
-		w.timerMu.Unlock()
+	pid := w.PID()
+	if pid <= 0 || w.stopping != nil || !w.IsRunning() {
+		return nil
 	}
 
-	// Cancel context
-	w.cancel()
+	// List what there is to stop BEFORE signalling. A parent that dies of the
+	// SIGTERM takes its parent links with it: its children belong to pid 1 a
+	// moment later, and a list made then misses the ones that ignored the
+	// signal. That was the order here, and those children outlived Running
+	// Man.
+	members := map[int]procEntry{}
+	if entries, err := listProcesses(); err != nil {
+		// Carry on: the group can still be signalled, which reaches all but a
+		// descendant that has left it.
+		termout.Errorf("[running-man] Warning: failed to list processes: %v\n", err)
+	} else {
+		var listed bool
+		if members, listed = stopSet(entries, pid); !listed {
+			// Reaped between the check above and the listing, so the pid is
+			// no longer ours to signal.
+			return nil
+		}
+	}
+
+	// The process leads its own session, so its group id is its pid.
+	if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil {
+		_ = w.cmd.Process.Signal(syscall.SIGTERM)
+	}
+	// A descendant that left the group did not get that. One inside it must
+	// not be signalled twice: to some servers a second signal means "now".
+	for _, m := range members {
+		if m.pgid != pid && startTimeOf(m.pid) == m.lstart {
+			_ = syscall.Kill(m.pid, syscall.SIGTERM)
+		}
+	}
+
+	st := &stopping{members: members, killed: make(chan struct{})}
+	st.timer = time.AfterFunc(w.grace, func() {
+		w.killSurvivors(pid, st)
+		close(st.killed)
+	})
+	w.stopping = st
 
 	return nil
 }
 
-// procEntry is one row of `ps` output: a pid, its parent, and its start time.
+// killSurvivors sends SIGKILL to whatever Stop signalled that is still alive.
+//
+// Whether or not the process itself has exited. It used to be only while it
+// was running, so a child that outlived its parent was never killed.
+func (w *ProcessWrapper) killSurvivors(pid int, st *stopping) {
+	// The group as a whole only while its leader is unreaped. Afterwards the
+	// leader's pid, which is the group's id, can belong to something else.
+	if w.IsRunning() {
+		termout.Errorf("[running-man] %s did not stop within %s, sending SIGKILL\n", w.name, w.grace)
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+	if len(st.members) == 0 {
+		return
+	}
+
+	// The members one by one, each only if a fresh listing shows the same pid
+	// with the same start time: a pid recycled since Stop is skipped.
+	entries, err := listProcesses()
+	if err != nil {
+		termout.Errorf("[running-man] Warning: failed to list processes: %v\n", err)
+		return
+	}
+	for _, e := range entries {
+		if m, ok := st.members[e.pid]; ok && m.lstart == e.lstart {
+			_ = syscall.Kill(e.pid, syscall.SIGKILL)
+		}
+	}
+}
+
+// killLanding bounds how long awaitStopped waits for SIGKILL to take effect.
+// It cannot be refused, so this is only reached by a pid that was recycled
+// and so was never sent it.
+const killLanding = time.Second
+
+// awaitStopped blocks until everything Stop signalled is gone, which is at
+// most the grace period and the time SIGKILL takes to land. It returns at once
+// for a process that exited without being stopped.
+//
+// Restart starts the new run when Wait returns, and Running Man exits when the
+// last Wait does. So this is what keeps an old worker from still holding the
+// port the new run binds, and from outliving the instance.
+func (w *ProcessWrapper) awaitStopped() {
+	w.stopMu.Lock()
+	st := w.stopping
+	w.stopMu.Unlock()
+	if st == nil {
+		return
+	}
+	defer st.timer.Stop()
+
+	for {
+		if !anyAlive(st.members) {
+			return
+		}
+		select {
+		case <-st.killed:
+			for deadline := time.Now().Add(killLanding); anyAlive(st.members) && time.Now().Before(deadline); {
+				time.Sleep(5 * time.Millisecond)
+			}
+			return
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// anyAlive reports whether any of the pids exists. Signal 0 rather than a
+// listing, since this is polled; a pid recycled onto another user's process
+// reads as gone, and one recycled onto ours reads as alive until killLanding.
+func anyAlive(members map[int]procEntry) bool {
+	for pid := range members {
+		if syscall.Kill(pid, 0) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// procEntry is one row of `ps` output: a pid, its parent, its process group and
+// its start time.
 //
 // The start time is the point of this type. A pid alone cannot be killed
 // safely: between listing processes and sending the signal, the pid may have
@@ -438,13 +547,14 @@ func (w *ProcessWrapper) Stop() error {
 type procEntry struct {
 	pid    int
 	ppid   int
+	pgid   int
 	lstart string
 }
 
-// psFormat lists pid, ppid and start time. lstart MUST stay last: it contains
+// psFormat lists pid, ppid, pgid and start time. lstart MUST stay last: it contains
 // spaces ("Mon 14 Sep 19:04:51 2026"), so it can only be parsed as the
 // remainder of the line.
-const psFormat = "pid=,ppid=,lstart="
+const psFormat = "pid=,ppid=,pgid=,lstart="
 
 // listProcesses snapshots the process table.
 func listProcesses() ([]procEntry, error) {
@@ -456,20 +566,22 @@ func listProcesses() ([]procEntry, error) {
 	var entries []procEntry
 	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 3 {
+		if len(fields) < 4 {
 			// No start time available: skip rather than record a process we
 			// cannot verify later. Failing safe matters more than completeness.
 			continue
 		}
 		pid, err1 := strconv.Atoi(fields[0])
 		ppid, err2 := strconv.Atoi(fields[1])
-		if err1 != nil || err2 != nil {
+		pgid, err3 := strconv.Atoi(fields[2])
+		if err1 != nil || err2 != nil || err3 != nil {
 			continue
 		}
 		entries = append(entries, procEntry{
 			pid:    pid,
 			ppid:   ppid,
-			lstart: strings.Join(fields[2:], " "),
+			pgid:   pgid,
+			lstart: strings.Join(fields[3:], " "),
 		})
 	}
 	return entries, nil
@@ -484,51 +596,34 @@ func startTimeOf(pid int) string {
 	return strings.Join(strings.Fields(string(output)), " ")
 }
 
-// findAndKillChildProcesses kills the descendants of parentPid.
+// stopSet picks out of a listing what stopping pid must also stop: its
+// descendants, and the other members of its process group. listed is false if
+// pid itself is not in the listing.
 //
-// Verifies each pid's start time immediately before signalling it, so a pid
-// recycled since the snapshot is skipped rather than killed.
-func findAndKillChildProcesses(parentPid int) {
-	entries, err := listProcesses()
-	if err != nil {
-		termout.Errorf("[running-man] Warning: failed to list processes: %v\n", err)
-		return
-	}
-
-	// Build the descendant set, remembering each one's start time.
-	descendants := make(map[int]string)
+// Both, because either alone misses something. A descendant can leave the
+// group (a child that starts its own session), and a member of the group can
+// stop being a descendant: when its parent exits it is handed to pid 1, and
+// nothing but its group id still ties it to the process.
+func stopSet(entries []procEntry, pid int) (members map[int]procEntry, listed bool) {
+	members = make(map[int]procEntry)
 	for changed := true; changed; {
 		changed = false
 		for _, e := range entries {
-			if _, known := descendants[e.pid]; known {
+			if e.pid == pid {
+				listed = true
 				continue
 			}
-			_, parentIsDescendant := descendants[e.ppid]
-			if e.ppid == parentPid || parentIsDescendant {
-				descendants[e.pid] = e.lstart
+			if _, known := members[e.pid]; known {
+				continue
+			}
+			_, parentIsMember := members[e.ppid]
+			if e.ppid == pid || e.pgid == pid || parentIsMember {
+				members[e.pid] = e
 				changed = true
 			}
 		}
 	}
-
-	for pid, snapshotStart := range descendants {
-		// Re-check just before signalling. An identical start time means this
-		// is still the same process; anything else means the pid was recycled
-		// or the process is already gone.
-		if current := startTimeOf(pid); current != snapshotStart {
-			continue
-		}
-
-		_ = syscall.Kill(pid, syscall.SIGTERM)
-		time.Sleep(50 * time.Millisecond)
-
-		// Verify again before escalating: SIGTERM may have worked, and the pid
-		// could have been reused in the interval.
-		if current := startTimeOf(pid); current != snapshotStart {
-			continue
-		}
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-	}
+	return members, listed
 }
 
 // recordExit captures the process's final state under the lock, so readers
