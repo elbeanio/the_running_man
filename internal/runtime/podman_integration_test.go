@@ -582,3 +582,122 @@ func TestPodman_WaitServiceHealthy_FakeServer(t *testing.T) {
 		}
 	})
 }
+
+// sent1-53u: resolution-level tests. A discriminating shim stands in for
+// the podman CLI: `system info` reports an unreachable in-VM-style path,
+// `machine inspect` reports the real (fake-server) host-side socket --
+// the macOS gvproxy shape the fallback exists for.
+func TestPodman_ResolveSocket_MachineFallback_FakeServer(t *testing.T) {
+	srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_ping" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	path, stop := newPodmanSocketServer(t, srv)
+	defer stop()
+
+	shimDir := t.TempDir()
+	shimPath := shimDir + "/podman"
+	body := "#!/bin/sh\n" +
+		`if [ "$1" = "system" ]; then echo '/tmp/rm-does-not-exist-in-vm.sock'; exit 0; fi` + "\n" +
+		`if [ "$1" = "machine" ]; then echo '` + path + `'; exit 0; fi` + "\n" +
+		"exit 1\n"
+	if err := os.WriteFile(shimPath, []byte(body), 0o755); err != nil {
+		t.Fatalf("shim: %v", err)
+	}
+	t.Setenv("PATH", shimDir+":"+os.Getenv("PATH"))
+
+	p := NewPodman()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	// The unreachable system-info socket must be replaced by the
+	// machine's host-side socket inside the same cached resolution.
+	if err := p.Ping(ctx); err != nil {
+		t.Fatalf("Ping after fallback: %v", err)
+	}
+	if got := p.Endpoint(); got != "unix://"+path {
+		t.Fatalf("Endpoint = %q, want the machine-inspect socket %q", got, path)
+	}
+}
+
+// CONTAINER_HOST (unix://) is honoured directly and trusted blindly --
+// resolution must not shell out to podman at all, which an empty-ish
+// PATH proves.
+func TestPodman_ResolveSocket_ContainerHostUnix_FakeServer(t *testing.T) {
+	srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_ping" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	path, stop := newPodmanSocketServer(t, srv)
+	defer stop()
+
+	emptyDir := t.TempDir()
+	t.Setenv("PATH", emptyDir)
+	t.Setenv("CONTAINER_HOST", "unix://"+path)
+	t.Setenv("PODMAN_HOST", "")
+
+	p := NewPodman()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := p.Ping(ctx); err != nil {
+		t.Fatalf("Ping via CONTAINER_HOST: %v", err)
+	}
+	if got := p.Endpoint(); got != "unix://"+path {
+		t.Fatalf("Endpoint = %q, want the CONTAINER_HOST socket", got)
+	}
+}
+
+// PODMAN_HOST is the alias: honoured when CONTAINER_HOST is unset.
+func TestPodman_ResolveSocket_PodmanHostAlias_FakeServer(t *testing.T) {
+	srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_ping" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	path, stop := newPodmanSocketServer(t, srv)
+	defer stop()
+
+	emptyDir := t.TempDir()
+	t.Setenv("PATH", emptyDir)
+	t.Setenv("CONTAINER_HOST", "")
+	t.Setenv("PODMAN_HOST", "unix://"+path)
+
+	p := NewPodman()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := p.Ping(ctx); err != nil {
+		t.Fatalf("Ping via PODMAN_HOST: %v", err)
+	}
+}
+
+// tcp:// endpoints dial over TCP: a plain TCP httptest server stands in
+// for a remote podman API service.
+func TestPodman_ResolveSocket_ContainerHostTCP_FakeServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_ping" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	emptyDir := t.TempDir()
+	t.Setenv("PATH", emptyDir)
+	t.Setenv("CONTAINER_HOST", "tcp://"+srv.Listener.Addr().String())
+	t.Setenv("PODMAN_HOST", "")
+
+	p := NewPodman()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := p.Ping(ctx); err != nil {
+		t.Fatalf("Ping via tcp:// CONTAINER_HOST: %v", err)
+	}
+}

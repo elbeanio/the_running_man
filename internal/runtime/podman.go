@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -42,7 +43,10 @@ import (
 type Podman struct {
 	socketOnce sync.Once
 	socket     string
-	socketErr  error
+	// sent1-53u: socket is a unix path or, when CONTAINER_HOST names a
+	// tcp:// endpoint, a host:port the dialer dials over TCP.
+	socketIsTCP bool
+	socketErr   error
 }
 
 // NewPodman returns a Podman runtime. The endpoint socket is resolved
@@ -403,17 +407,89 @@ func (p *Podman) Endpoint() string {
 	return "unix://" + p.socket
 }
 
-// resolveSocket shells out to `podman system info` once and caches the
-// RemoteSocket.Path value. The error is also cached; if podman is not on
-// PATH the next call still returns an empty socket and methods dependent
-// on it return errors at the call site rather than failing here.
+// pingSocket probes whether a resolved endpoint actually serves the API
+// with a short /_ping over its own dialer. Resolution-level truth, not a
+// full health check: a socket file that exists but serves nothing must
+// not pass.
+func pingSocket(path string, isTCP bool) error {
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: dialerFor(path, isTCP),
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://d/_ping", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("ping returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// resolveSocket resolves the podman REST endpoint once and caches the
+// answer (path or tcp endpoint, and any error) inside the socketOnce.
+// Resolution order:
+//
+//  1. CONTAINER_HOST (PODMAN_HOST as an alias), docker's convention so a
+//     shared shell profile works for both runtimes. unix:// is used
+//     directly; tcp:// is stored for the dialer to dial -- the existing
+//     http.Client already treats the URL host as a placeholder. An
+//     explicit override is trusted blindly: it is not probed, let alone
+//     second-guessed with a fallback.
+//  2. `podman system info --format {{.Host.RemoteSocket.Path}}`, the
+//     documented way to ask, as before.
+//  3. macOS fallback: when the system-info socket is unreachable on
+//     ping, `podman machine inspect --format
+//     {{.ConnectionInfo.PodmanSocket.Path}}`. Why: podman 5.x on macOS
+//     exposes the machine's API via gvproxy at
+//     /var/folders/.../podman-machine-default-api.sock -- reachable from
+//     the host, but NOT the path `system info` hands back (that is the
+//     in-VM socket). Probing here keeps the fallback inside this same
+//     socketOnce rather than re-resolving per call.
 func (p *Podman) resolveSocket() {
 	p.socketOnce.Do(func() {
+		// 1. Environment override.
+		host := os.Getenv("CONTAINER_HOST")
+		if host == "" {
+			host = os.Getenv("PODMAN_HOST")
+		}
+		if host != "" {
+			u, err := url.Parse(host)
+			if err != nil {
+				p.socketErr = fmt.Errorf("CONTAINER_HOST %q: %w", host, err)
+				return
+			}
+			switch u.Scheme {
+			case "unix":
+				p.socket = u.Path
+				if p.socket == "" {
+					p.socket = u.Host
+				}
+			case "tcp":
+				p.socket = u.Host
+				p.socketIsTCP = true
+			default:
+				p.socketErr = fmt.Errorf(
+					"CONTAINER_HOST %q: unsupported scheme %q (want unix:// or tcp://)", host, u.Scheme)
+				return
+			}
+			if p.socket == "" {
+				p.socketErr = fmt.Errorf("CONTAINER_HOST %q: no endpoint path", host)
+			}
+			return
+		}
+
+		// 2. system info.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		// podman's `--format {{.Host.RemoteSocket.Path}}` is the documented
-		// way to ask for this; stripped of the surrounding whitespace and
-		// quotes that the format string leaves behind.
 		out, err := exec.CommandContext(ctx, "podman", "system", "info",
 			"--format", "{{.Host.RemoteSocket.Path}}").Output()
 		if err != nil {
@@ -422,9 +498,39 @@ func (p *Podman) resolveSocket() {
 		}
 		raw := strings.TrimSpace(string(out))
 		raw = strings.Trim(raw, `"`)
-		p.socket = raw
 		if raw == "" {
 			p.socketErr = errors.New("podman system info returned no RemoteSocket.Path")
+			return
+		}
+		p.socket = raw
+
+		// 3. macOS fallback: probe what system info gave us, and only on
+		// failure ask the machine for the host-side socket.
+		if pingErr := pingSocket(p.socket, false); pingErr != nil {
+			machineOut, machineErr := exec.CommandContext(ctx, "podman", "machine",
+				"inspect", "--format", "{{.ConnectionInfo.PodmanSocket.Path}}").Output()
+			if machineErr != nil {
+				// Keep the system-info socket as the answer -- it is the
+				// documented one -- and let the caller's Ping fail with
+				// both reasons visible.
+				p.socketErr = fmt.Errorf("podman: system-info socket %s unreachable (%v); podman machine inspect also failed: %w",
+					p.socket, pingErr, machineErr)
+				return
+			}
+			machineRaw := strings.TrimSpace(string(machineOut))
+			for _, line := range strings.Split(machineRaw, "\n") {
+				line = strings.TrimSpace(strings.Trim(line, `"`))
+				if line == "" {
+					continue
+				}
+				// First machine's host-side socket wins; alternatives are
+				// left for a future multi-machine need.
+				p.socket = line
+				p.socketErr = nil
+				return
+			}
+			p.socketErr = fmt.Errorf("podman: system-info socket %s unreachable (%v); podman machine inspect returned no PodmanSocket.Path",
+				p.socket, pingErr)
 		}
 	})
 }
@@ -630,16 +736,26 @@ func podmanFindComposeCommand(ctx context.Context) (ComposeCommand, error) {
 		"no Podman Compose CLI found: neither `podman compose` nor `podman-compose` is available")
 }
 
+// dialerFor builds the transport dialer for a resolved endpoint: a unix
+// socket path, or a host:port over TCP when CONTAINER_HOST named a tcp://
+// endpoint.
+func dialerFor(path string, isTCP bool) func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		if isTCP {
+			return d.DialContext(ctx, "tcp", path)
+		}
+		return d.DialContext(ctx, "unix", path)
+	}
+}
+
 // client returns an HTTP client whose transport is a podman-aware dialer.
 // Callers must guard `p.socket` itself; the cache is initialised by
 // resolveSocket before any method that reaches here is invoked.
 func (p *Podman) client() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", p.socket)
-			},
+			DialContext: dialerFor(p.socket, p.socketIsTCP),
 		},
 	}
 }
