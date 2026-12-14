@@ -15,6 +15,7 @@ import (
 type stream interface {
 	Stop() error
 	Wait() error
+	Delivered() (time.Time, []string)
 }
 
 // Watcher keeps a log stream attached to every running container of the
@@ -44,7 +45,7 @@ type Watcher struct {
 
 	// startedAt and open are fields so tests can stand in for them.
 	startedAt func(ctx context.Context, id string) (time.Time, error)
-	open      func(c Container, from time.Time) (stream, error)
+	open      func(c Container, from time.Time, delivered []string) (stream, error)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -93,11 +94,12 @@ func NewWatcher(rt Runtime, project string, services []string, history time.Dura
 		// here makes every restart look like nothing happened.
 		return info.StartedAt, nil
 	}
-	w.open = func(c Container, from time.Time) (stream, error) {
+	w.open = func(c Container, from time.Time, delivered []string) (stream, error) {
 		s := NewContainerStreamer(rt, c.ID, c.Name, w.handler, w.history)
 		s.OnStreamEnd(w.onEnd)
 		if !from.IsZero() {
 			s.ReplayFrom(from)
+			s.SkipDelivered(from, delivered)
 		}
 		if err := s.Start(); err != nil {
 			return nil, err
@@ -134,16 +136,34 @@ func (w *Watcher) Attach(c Container) error {
 	}
 
 	var from time.Time
+	var delivered []string
 	if seen {
 		from = startedAt
-		if floor := time.Now().Add(-w.history); from.Before(floor) {
-			from = floor
-		}
-		// Normally over already: the stream ends when the container stops.
+		// On Docker the previous stream is over already: it ends when the
+		// container stops. On podman it is not. It carries on into the new
+		// run, and has delivered that run's first lines by the time the start
+		// event gets here, so replaying from the run's start would deliver
+		// them twice. Stop it, wait until it has delivered its last line, and
+		// replay from that line, dropping what it delivered at that instant.
+		//
+		// The wait is under the lock and is short: a stopped stream ends as
+		// soon as its read is cancelled.
 		_ = prev.stream.Stop()
+		_ = prev.stream.Wait()
+		// Compared to the second, because podman 5.7 stamps a line to the
+		// second: a line of the new run can carry a time before the run's
+		// start. A last line from the old run that passes this, written in
+		// the second the new run started, is as good a place to resume: the
+		// replay is of everything after what was delivered, either way.
+		if last, lines := prev.stream.Delivered(); !last.Before(from.Truncate(time.Second)) {
+			from, delivered = last, lines
+		}
+		if floor := time.Now().Add(-w.history); from.Before(floor) {
+			from, delivered = floor, nil
+		}
 	}
 
-	s, err := w.open(c, from)
+	s, err := w.open(c, from, delivered)
 	if err != nil {
 		return err
 	}

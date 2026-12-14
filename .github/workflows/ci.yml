@@ -100,7 +100,9 @@ jobs:
         CONTAINER_HOST: unix:///tmp/podman.sock
         # A skip here would be the job testing nothing and passing.
         RUNNING_MAN_REQUIRE_PODMAN: "1"
-      run: go test -tags integration -count=1 -run RealPodman -v ./internal/runtime
+      # Three times: what these check turns on timing against a real daemon, and
+      # one of them failed about one run in three before it was right.
+      run: go test -tags integration -count=3 -run RealPodman -v ./internal/runtime
 
   build:
     name: Build
