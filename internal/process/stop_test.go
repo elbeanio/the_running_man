@@ -61,6 +61,11 @@ func (g *gate) open(t *testing.T) {
 
 // script writes a shell script for a test process to run. A file, because a
 // trap inside a trap inside `sh -c` is three levels of quoting.
+//
+// Where the script is to be the process itself, run it as "exec sh <path>".
+// Given the bare path, dash forks to run it and waits: the process is then a
+// shell with no trap, which dies of the SIGTERM whatever the script does. bash
+// (macOS's /bin/sh) execs instead, so the difference only shows on Linux.
 func script(t *testing.T, name, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -89,7 +94,7 @@ func TestStop_ProcessFinishesItsCleanUp(t *testing.T) {
 	log := &lineLog{}
 	// `read` is a builtin, so the handler has no child: nothing here is a
 	// descendant when the gate opens.
-	w := New("p", script(t, "main.sh", `
+	w := New("p", "exec sh "+script(t, "main.sh", `
 trap 'read go < "`+g.path+`"; echo clean; exit 0' TERM
 echo ready
 while :; do sleep 0.05; done
@@ -124,7 +129,7 @@ while :; do sleep 0.05; done
 `)
 	// The parent outlives the SIGTERM to wait for its child, as a server waits
 	// for its workers.
-	w := New("p", script(t, "main.sh", `
+	w := New("p", "exec sh "+script(t, "main.sh", `
 trap 'wait; exit 0' TERM
 sh `+child+` &
 wait
@@ -197,7 +202,7 @@ trap '' TERM
 echo "pid=$$"
 exec sleep 30
 `)
-	w := New("p", script(t, "main.sh", `
+	w := New("p", "exec sh "+script(t, "main.sh", `
 trap '' TERM
 i=0
 while [ $i -lt `+fmt.Sprint(children)+` ]; do sh `+child+` & i=$((i+1)); done
@@ -242,7 +247,7 @@ func TestStop_KillsDescendantOutsideTheGroup(t *testing.T) {
 	}
 	log := &lineLog{}
 	killOnCleanup(t, log)
-	w := New("p", script(t, "main.sh", `
+	w := New("p", "exec sh "+script(t, "main.sh", `
 perl -MPOSIX -e '$SIG{TERM} = "IGNORE"; setsid(); $| = 1; print "pid=$$\n"; exec "sleep", "30"' &
 wait
 `), nil, "", log.handle)
@@ -304,7 +309,7 @@ func TestManager_WaitCoversARecurringRunInFlight(t *testing.T) {
 	killOnCleanup(t, log)
 	m := NewManager([]ProcessConfig{{
 		Name: "p",
-		Command: script(t, "run.sh", `
+		Command: "exec sh " + script(t, "run.sh", `
 trap '' TERM
 echo "pid=$$"
 exec sleep 30 > /dev/null 2>&1
@@ -365,7 +370,7 @@ func TestManager_WaitCoversARestartedProcess(t *testing.T) {
 	killOnCleanup(t, log)
 	m := NewManager([]ProcessConfig{
 		{Name: "keep", Command: "exec sleep 30"},
-		{Name: "p", Command: script(t, "run.sh", `
+		{Name: "p", Command: "exec sh " + script(t, "run.sh", `
 trap '' TERM
 echo "pid=$$"
 exec sleep 30 > /dev/null 2>&1
