@@ -179,10 +179,12 @@ func TestRealPodman_RestartIsCapturedOnce(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[string]int{}
 	runs := map[string][]int{} // run -> the line numbers captured, in order
-	w := NewWatcher(p, project, []string{"ticker"}, time.Hour, func(_ string, line string, _ time.Time, _ bool) {
+	var arrivals []string      // every line with the runtime's timestamp, for a failure
+	w := NewWatcher(p, project, []string{"ticker"}, time.Hour, func(_ string, line string, at time.Time, _ bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		seen[line]++
+		arrivals = append(arrivals, at.UTC().Format(time.RFC3339Nano)+" "+line)
 		if f := strings.Fields(line); len(f) == 4 {
 			n, _ := strconv.Atoi(f[3])
 			runs[f[1]] = append(runs[f[1]], n)
@@ -208,6 +210,13 @@ func TestRealPodman_RestartIsCapturedOnce(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
+	defer func() {
+		if t.Failed() {
+			restarted, _ := p.Inspect(ctx, cs[0].ID)
+			t.Logf("the second run started at %s; lines as they arrived:\n%s",
+				restarted.StartedAt.UTC().Format(time.RFC3339Nano), strings.Join(arrivals, "\n"))
+		}
+	}()
 	if len(runs) != 2 {
 		t.Fatalf("captured lines from %d run(s), want 2: before and after the restart", len(runs))
 	}
